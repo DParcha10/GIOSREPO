@@ -96,14 +96,31 @@ async function liveGauge(site, days) {
   const snap = snapshot.sites[site.id]?.gauge;
   if (!site.usgs_station) return snap || { status: 'unavailable', reason: 'No gauge linked' };
   try {
-    const r = await fetch(`https://waterservices.usgs.gov/nwis/dv/?format=json&sites=${site.usgs_station}&parameterCd=00060&period=P${days}D`);
-    const ts = (await r.json())?.value?.timeSeries?.[0];
-    if (!ts) throw new Error('empty');
-    const values = ts.values[0].value
-      .map((v) => ({ date: v.dateTime.slice(0, 10), discharge_cfs: +v.value, provisional: (v.qualifiers || []).includes('P') }))
-      .filter((v) => v.discharge_cfs >= 0);
-    if (!values.length) throw new Error('no values');
-    return { status: 'ok', site_id: site.usgs_station, site_name: ts.sourceInfo.siteName, unit: 'ft³/s (daily mean)', values, source: snap?.source || 'USGS NWIS daily values (00060).' };
+    // USGS Water Data APIs (OGC API - Features); the legacy NWIS service retires Feb 2027.
+    const q = new URLSearchParams({
+      f: 'json', monitoring_location_id: `USGS-${site.usgs_station}`, parameter_code: '00060',
+      statistic_id: '00003', time: `P${days}D`, limit: '10000', skipGeometry: 'true',
+      properties: 'time_series_id,time,value,approval_status',
+    });
+    const r = await fetch(`https://api.waterdata.usgs.gov/ogcapi/v1/collections/daily/items?${q}`);
+    if (!r.ok) throw new Error(`USGS ${r.status}`);
+    const bySeries = {};
+    for (const f of (await r.json()).features || []) {
+      const p = f.properties || {};
+      const v = parseFloat(p.value);
+      if (!Number.isFinite(v) || v < 0 || !p.time) continue;
+      const day = String(p.time).slice(0, 10);
+      (bySeries[p.time_series_id || ''] ||= {})[day] = { date: day, discharge_cfs: v, provisional: p.approval_status !== 'Approved' };
+    }
+    const best = Object.values(bySeries).sort((a, b) => Object.keys(b).length - Object.keys(a).length)[0];
+    if (!best) throw new Error('no values');
+    const values = Object.keys(best).sort().map((d) => best[d]);
+    let siteName = snap?.site_name;
+    if (!siteName) {
+      const m = await fetch(`https://api.waterdata.usgs.gov/ogcapi/v1/collections/monitoring-locations/items/USGS-${site.usgs_station}?f=json`).then((x) => x.json()).catch(() => null);
+      siteName = m?.properties?.monitoring_location_name || `USGS ${site.usgs_station}`;
+    }
+    return { status: 'ok', site_id: site.usgs_station, site_name: siteName, unit: 'ft³/s (daily mean)', values, source: 'USGS Water Data APIs, daily mean discharge (parameter 00060). Values marked provisional may be revised.' };
   } catch {
     if (snap?.status === 'ok') {
       const cutoff = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);

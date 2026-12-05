@@ -4,7 +4,7 @@ const SOURCES = [
   ['Sentinel-2 L2A', 'ESA Copernicus', 'Surface reflectance, 13 bands', '10–20 m', '~5 days', 'Microsoft Planetary Computer (STAC + tiles)'],
   ['Sentinel-1 RTC', 'ESA Copernicus', 'C-band radar backscatter, VV and VH, terrain corrected', '10 m', '6–12 days', 'Microsoft Planetary Computer'],
   ['Copernicus DEM GLO-30', 'ESA / Airbus / DLR', 'Digital surface model (TanDEM-X)', '30 m', 'Static (2011–2015 acquisition)', 'Microsoft Planetary Computer'],
-  ['USGS NWIS daily values', 'U.S. Geological Survey', 'Stream discharge (parameter 00060)', 'Point (gauge)', 'Daily', 'waterservices.usgs.gov (retiring Feb 2027)'],
+  ['USGS daily values', 'U.S. Geological Survey', 'Stream discharge (parameter 00060)', 'Point (gauge)', 'Daily', 'USGS Water Data APIs (api.waterdata.usgs.gov)'],
   ['USGS earthquake feed', 'U.S. Geological Survey', 'Earthquakes M2.5+, past 24 h', 'Point (epicentre)', 'Every minute', 'earthquake.usgs.gov GeoJSON'],
   ['Basemaps', 'Esri', 'World Imagery, Light Gray, World Topographic', 'Varies', '—', 'ArcGIS Online tile services'],
 ];

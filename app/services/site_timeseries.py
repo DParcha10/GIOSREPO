@@ -2,7 +2,8 @@
 
 - Satellite: monthly index values over the site's assessment box, from the
   clearest Sentinel-2 L2A scene each month (Planetary Computer).
-- Ground: daily mean discharge from the site's USGS stream gauge (NWIS).
+- Ground: daily mean discharge from the site's USGS stream gauge (USGS Water
+  Data APIs, which replaced the legacy NWIS web services).
 
 Putting the two side by side is the point of Tiepoint: the satellite sees the
 area, the gauge sees one point, and the question is whether they agree.
@@ -16,12 +17,12 @@ from datetime import date, timedelta
 
 import httpx
 
+from app.services import usgs_water
 from app.services.real_tiles import INDICES, STAC_SEARCH
 from app.services.site_assessment import HALF_SIZE, _area_km2, _box, _stats
 
 logger = logging.getLogger(__name__)
 
-USGS_DV = "https://waterservices.usgs.gov/nwis/dv/"
 CACHE_SECONDS = 6 * 3600
 _cache: dict = {}
 
@@ -90,28 +91,27 @@ def index_timeseries(event: dict, months: int = 24) -> dict:
         return {"status": "unavailable", "reason": "Imagery service unreachable"}
 
 
+def _site_name(site_id: str) -> str:
+    try:
+        r = httpx.get(f"{usgs_water.BASE}/collections/monitoring-locations/items/{usgs_water.location_id(site_id)}",
+                      params={"f": "json"}, headers=usgs_water.headers(), timeout=20)
+        r.raise_for_status()
+        return r.json()["properties"].get("monitoring_location_name") or f"USGS {site_id}"
+    except Exception:
+        return f"USGS {site_id}"
+
+
 def gauge_daily(site_id: str, days: int = 730) -> dict:
     def build():
-        r = httpx.get(USGS_DV, params={"format": "json", "sites": site_id, "parameterCd": "00060",
-                                       "period": f"P{days}D"}, timeout=40)
+        r = httpx.get(f"{usgs_water.BASE}/collections/daily/items", params=usgs_water.daily_params(site_id, days),
+                      headers=usgs_water.headers(), timeout=40)
         r.raise_for_status()
-        series = r.json().get("value", {}).get("timeSeries") or []
-        if not series:
+        values = usgs_water.parse_daily(r.json().get("features") or [])
+        if not values:
             return {"status": "unavailable", "reason": "No discharge record from USGS for this gauge"}
-        ts = series[0]
-        values = []
-        for v in ts["values"][0]["value"]:
-            try:
-                q = float(v["value"])
-            except (TypeError, ValueError):
-                continue
-            if q < 0:  # USGS uses -999999 for missing
-                continue
-            values.append({"date": v["dateTime"][:10], "discharge_cfs": q,
-                           "provisional": "P" in (v.get("qualifiers") or [])})
-        return {"status": "ok", "site_id": site_id, "site_name": ts["sourceInfo"]["siteName"],
+        return {"status": "ok", "site_id": site_id, "site_name": _site_name(site_id),
                 "unit": "ft³/s (daily mean)", "values": values,
-                "source": "USGS National Water Information System, daily values (00060). "
+                "source": "USGS Water Data APIs, daily mean discharge (parameter 00060). "
                           "Values marked provisional may be revised."}
 
     try:

@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     
     # In-Situ Sensor APIs
     noaa_api_url: str = "https://api.weather.gov"
-    usgs_water_api_url: str = "https://waterservices.usgs.gov/nwis/iv"
+    usgs_water_api_url: str = "https://api.waterdata.usgs.gov/ogcapi/v1"
     
     # Cache & Local Storage
     cache_dir: str = ".gios_cache"

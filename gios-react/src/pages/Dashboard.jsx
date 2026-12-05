@@ -155,7 +155,7 @@ export default function Dashboard() {
         <Section title="Data sources" note="What this page reads, and whether it answered just now.">
           <ul>
             <SourceRow name="Copernicus Sentinel-2 (Planetary Computer)" state={s2State} detail={SHOWCASE ? `Map layers load live; site comparisons are a snapshot from ${snapshot.generated}` : 'Surface reflectance for site comparisons and map layers'} />
-            <SourceRow name="USGS Water Data (NWIS)" state={sources.usgsWater} detail="Daily stream discharge. USGS retires this service in Feb 2027." />
+            <SourceRow name="USGS Water Data APIs" state={sources.usgsWater} detail="Daily mean stream discharge from api.waterdata.usgs.gov" />
             <SourceRow name="USGS Earthquake feed" state={sources.usgsQuake} detail="GeoJSON summary feed, refreshed every minute by USGS" />
           </ul>
         </Section>

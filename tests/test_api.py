@@ -377,20 +377,18 @@ class TestGIOSApi(unittest.TestCase):
         from unittest.mock import patch, MagicMock
         from app.services.integration import DataIntegrationService
 
+        from datetime import datetime, timezone
+        _now_iso = datetime.now(timezone.utc).isoformat()
         service = DataIntegrationService()
 
         # 1. Test partial response fallback (e.g. site 09486000 where discharge is None in live feed)
         mock_resp_partial = MagicMock()
         mock_resp_partial.status_code = 200
         mock_resp_partial.json.return_value = {
-            "value": {
-                "timeSeries": [
-                    {
-                        "variable": {"variableCode": [{"value": "00065"}]},
-                        "values": [{"value": [{"value": "3.85"}]}]
-                    }
-                ]
-            }
+            "type": "FeatureCollection",
+            "features": [
+                {"properties": {"parameter_code": "00065", "time": _now_iso, "value": "3.85"}}
+            ]
         }
 
         with patch("httpx.AsyncClient.get", return_value=mock_resp_partial):
@@ -407,18 +405,12 @@ class TestGIOSApi(unittest.TestCase):
         mock_resp_malformed = MagicMock()
         mock_resp_malformed.status_code = 200
         mock_resp_malformed.json.return_value = {
-            "value": {
-                "timeSeries": [
-                    {
-                        "variable": {"variableCode": []},
-                        "values": [{"value": []}]
-                    },
-                    {
-                        "variable": {"variableCode": [{"value": "00060"}]},
-                        "values": [{"value": [{"value": "Ice"}]}]
-                    }
-                ]
-            }
+            "type": "FeatureCollection",
+            "features": [
+                {"properties": {}},
+                {"properties": {"parameter_code": "00060", "time": _now_iso, "value": "Ice"}},
+                {"properties": {"parameter_code": "00065", "value": None}}
+            ]
         }
         with patch("httpx.AsyncClient.get", return_value=mock_resp_malformed):
             res_malformed = asyncio.run(service_malformed.get_usgs_station("09486000"))

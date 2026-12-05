@@ -4,6 +4,7 @@ import logging
 import asyncio
 from typing import Dict, Any, Optional
 from app.config import settings
+from app.services import usgs_water
 import os
 import datetime
 from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
@@ -30,34 +31,23 @@ class DataIntegrationService:
         if cached and (time.time() - self._cache_time.get(site_id, 0)) < 900:
             return dict(cached)
 
-        url = f"{self.usgs_url}/?format=json&sites={site_id}&parameterCd=00060,00065,00010&siteStatus=all"
+        url = f"{self.usgs_url}/collections/latest-continuous/items"
+        params = usgs_water.latest_params(site_id)
         base = STATION_BASELINES.get(site_id, {"discharge_cfs": 1420.0, "gage_height_ft": 14.82, "water_temp_c": 17.5})
         timeout_cfg = httpx.Timeout(4.5, connect=2.0)
 
         for attempt in range(2):
             try:
                 async with httpx.AsyncClient(timeout=timeout_cfg) as client:
-                    res = await client.get(url)
+                    res = await client.get(url, params=params, headers=usgs_water.headers())
                     if res.status_code == 200:
-                        data = res.json()
-                        series = data.get("value", {}).get("timeSeries", [])
-                        result = {"site_id": site_id, "discharge_cfs": None, "gage_height_ft": None, "water_temp_c": None}
-                        for s in series:
-                            var_codes = s.get("variable", {}).get("variableCode") or []
-                            param = var_codes[0].get("value") if var_codes else None
-
-                            values_container = s.get("values") or []
-                            val_entries = (values_container[0].get("value") if values_container else None) or []
-                            raw_val = val_entries[0].get("value") if val_entries else None
-
-                            if raw_val is not None:
-                                try:
-                                    fval = float(raw_val)
-                                    if param == "00060": result["discharge_cfs"] = fval
-                                    elif param == "00065": result["gage_height_ft"] = fval
-                                    elif param == "00010": result["water_temp_c"] = fval
-                                except (ValueError, TypeError):
-                                    pass
+                        latest = usgs_water.parse_latest(res.json().get("features") or [])
+                        result = {
+                            "site_id": site_id,
+                            "discharge_cfs": latest.get(usgs_water.DISCHARGE),
+                            "gage_height_ft": latest.get(usgs_water.GAGE_HEIGHT),
+                            "water_temp_c": latest.get(usgs_water.WATER_TEMP),
+                        }
 
                         # Parameters the gauge did not report are filled with fixed
                         # placeholder values and listed so the UI can label them.

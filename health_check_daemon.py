@@ -199,7 +199,7 @@ def inspect_data_ingestion() -> dict:
     results["planetary_computer_dem_stac"] = dem_stac_res
     
     # 3. USGS NWIS Water Data
-    usgs_res = check_http_endpoint("https://waterservices.usgs.gov/nwis/iv/?format=json&sites=11262900&parameterCd=00060&siteStatus=all", timeout=12.0, retries=3)
+    usgs_res = check_http_endpoint("https://api.waterdata.usgs.gov/ogcapi/v1/collections/latest-continuous/items?f=json&monitoring_location_id=USGS-11262900&parameter_code=00060&skipGeometry=true", timeout=12.0, retries=3)
     results["usgs_nwis"] = usgs_res
     
     # 4. NOAA / NWS Weather API
@@ -2860,7 +2860,7 @@ def run_health_check(full_test_suite: bool = False) -> dict:
         })
     if not data_ingestion["usgs_nwis"]["ok"]:
         anomalies.append({
-            "component": "USGS NWIS Water API",
+            "component": "USGS Water Data API",
             "severity": "MEDIUM",
             "type": "INGESTION_ERROR",
             "message": f"USGS API check failed: {data_ingestion['usgs_nwis']['error']}"
@@ -4025,7 +4025,7 @@ def write_health_status(report: dict):
     if "planetary_computer_sar_stac" in data_ing:
         sar_stac_ok = "REACHABLE" if data_ing["planetary_computer_sar_stac"]["ok"] else f"ERROR ({data_ing['planetary_computer_sar_stac']['error']})"
         entry_lines.append(f"- **Sentinel-1 RTC STAC Asset Ingestion**: `{sar_stac_ok}` ({data_ing['planetary_computer_sar_stac']['latency_ms']} ms)")
-    entry_lines.append(f"- **USGS NWIS Real-Time Telemetry**: `{usgs_ok}` ({data_ing['usgs_nwis']['latency_ms']} ms)")
+    entry_lines.append(f"- **USGS Water Data API (latest readings)**: `{usgs_ok}` ({data_ing['usgs_nwis']['latency_ms']} ms)")
     entry_lines.append(f"- **NOAA / NWS Weather Services**: `{noaa_ok}` ({data_ing['noaa_weather']['latency_ms']} ms)")
     if "usgs_earthquake" in data_ing:
         eq_ok = "REACHABLE" if data_ing["usgs_earthquake"]["ok"] else f"ERROR ({data_ing['usgs_earthquake']['error']})"
