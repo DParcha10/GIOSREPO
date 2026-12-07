@@ -654,7 +654,7 @@ class AlertEngine:
             "11262900": "San Luis Dam",
             "04193500": "Lake Erie Western Basin",
             "08114000": "Lower Brazos River",
-            "09486000": "Silver Bell Mine"
+            "09486520": "Silver Bell Mine"
         }
         self.alert_state = {}
         self.subscriptions: Dict[str, Dict[str, Any]] = {

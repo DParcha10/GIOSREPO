@@ -342,7 +342,7 @@ class TestGIOSApi(unittest.TestCase):
         from app.services.alerting import alert_engine
 
         mock_data = {
-            "site_id": "09486000",
+            "site_id": "09486520",
             "discharge_cfs": None,
             "gage_height_ft": 4.12,
             "water_temp_c": 19.3
@@ -351,7 +351,7 @@ class TestGIOSApi(unittest.TestCase):
             mock_get.return_value = mock_data
             # Run poll_sensors - should complete without throwing TypeError
             asyncio.run(alert_engine.poll_sensors())
-            self.assertEqual(alert_engine.alert_state.get("09486000"), "normal")
+            self.assertEqual(alert_engine.alert_state.get("09486520"), "normal")
 
     def test_tool_query_usgs_gage_height_only(self):
         """Test tool_query_usgs succeeds when gage_height is present even if discharge is None."""
@@ -360,14 +360,14 @@ class TestGIOSApi(unittest.TestCase):
         from app.services.jarvis_brain import tool_query_usgs
 
         mock_data = {
-            "site_id": "09486000",
+            "site_id": "09486520",
             "discharge_cfs": None,
             "gage_height_ft": 5.4,
             "water_temp_c": 21.0
         }
         with patch("app.services.integration.integration_service.get_usgs_station", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = mock_data
-            result = asyncio.run(tool_query_usgs("09486000"))
+            result = asyncio.run(tool_query_usgs("09486520"))
             self.assertEqual(result["status"], "success")
             self.assertEqual(result["telemetry"]["gage_height_ft"], 5.4)
 
@@ -381,7 +381,7 @@ class TestGIOSApi(unittest.TestCase):
         _now_iso = datetime.now(timezone.utc).isoformat()
         service = DataIntegrationService()
 
-        # 1. Test partial response fallback (e.g. site 09486000 where discharge is None in live feed)
+        # 1. Test partial response fallback (e.g. site 09486520 where discharge is None in live feed)
         mock_resp_partial = MagicMock()
         mock_resp_partial.status_code = 200
         mock_resp_partial.json.return_value = {
@@ -392,8 +392,8 @@ class TestGIOSApi(unittest.TestCase):
         }
 
         with patch("httpx.AsyncClient.get", return_value=mock_resp_partial):
-            res_partial = asyncio.run(service.get_usgs_station("09486000"))
-            self.assertEqual(res_partial["site_id"], "09486000")
+            res_partial = asyncio.run(service.get_usgs_station("09486520"))
+            self.assertEqual(res_partial["site_id"], "09486520")
             self.assertEqual(res_partial["gage_height_ft"], 3.85)
             # discharge_cfs should be populated from baseline (12.0)
             self.assertEqual(res_partial["discharge_cfs"], 12.0)
@@ -413,8 +413,8 @@ class TestGIOSApi(unittest.TestCase):
             ]
         }
         with patch("httpx.AsyncClient.get", return_value=mock_resp_malformed):
-            res_malformed = asyncio.run(service_malformed.get_usgs_station("09486000"))
-            self.assertEqual(res_malformed["site_id"], "09486000")
+            res_malformed = asyncio.run(service_malformed.get_usgs_station("09486520"))
+            self.assertEqual(res_malformed["site_id"], "09486520")
             self.assertEqual(res_malformed["discharge_cfs"], 12.0)
 
         # 2. Test complete upstream outage / HTTP 503 fallback

@@ -104,7 +104,7 @@ export default function Methodology() {
           <li>Clouds and shadows are filtered by scene-level cloud cover, not masked pixel by pixel (Sentinel-2 SCL masking is planned).</li>
           <li>Each site uses a fixed date window; there is no date picker yet.</li>
           <li>Imagery depends on Microsoft Planetary Computer, a free service with no uptime guarantee.</li>
-          <li>The USGS gauges are not always at the site: Mud Slough is about 27 km from San Luis Dam, and Rillito Creek is in Tucson, not at Silver Bell.</li>
+          <li>The USGS gauges are not always at the site: Mud Slough is about 27 km from San Luis Dam, and the Santa Cruz River gauge at Trico Road is about 20 km from Silver Bell.</li>
           <li>Copernicus DEM is a surface model: it includes buildings and tree canopy, not bare earth.</li>
         </ul>
 

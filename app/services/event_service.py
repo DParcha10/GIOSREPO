@@ -96,8 +96,8 @@ INITIAL_EVENTS = [
         "sensor": "sentinel-2-l2a",
         "start_date": "2026-04-01",
         "end_date": "2026-07-20",
-        "usgs_station": "09486000",
-        "station_name": "USGS #09486000 (Rillito Creek, Tucson AZ: not at the mine site)",
+        "usgs_station": "09486520",
+        "station_name": "USGS #09486520 (Santa Cruz River at Trico Road near Marana AZ, about 20 km from the mine site)",
         "impact_area": "",
         "peak_zscore": "",
         "hazard_type": "Tailings area moisture screening",
@@ -124,7 +124,7 @@ class EventService:
                 for base in INITIAL_EVENTS:
                     saved = self.events.get(base["id"])
                     if saved is not None:
-                        for key in ("station_name", "scene_id", "subtitle", "hazard_type", "description",
+                        for key in ("usgs_station", "station_name", "scene_id", "subtitle", "hazard_type", "description",
                                     "severity_label", "impact_area", "peak_zscore", "drone_status"):
                             if key in base:
                                 saved[key] = base[key]

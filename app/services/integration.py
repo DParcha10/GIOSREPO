@@ -15,7 +15,7 @@ STATION_BASELINES: Dict[str, Dict[str, Any]] = {
     "11262900": {"discharge_cfs": 18.5, "gage_height_ft": 4.76, "water_temp_c": 26.4},
     "04193500": {"discharge_cfs": 2150.0, "gage_height_ft": 8.35, "water_temp_c": 21.0},
     "08114000": {"discharge_cfs": 4850.0, "gage_height_ft": 18.2, "water_temp_c": 24.5},
-    "09486000": {"discharge_cfs": 12.0, "gage_height_ft": 3.1, "water_temp_c": 28.0},
+    "09486520": {"discharge_cfs": 12.0, "gage_height_ft": 3.1, "water_temp_c": 28.0},
 }
 
 class DataIntegrationService:
