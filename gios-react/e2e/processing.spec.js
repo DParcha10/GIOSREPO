@@ -70,7 +70,7 @@ test('upload, process, check accuracy, download and show on the map', async ({ p
   await expect(accuracy.getByText('Vertical RMSE (DSM)')).toBeVisible();
   await expect(accuracy.getByText('2.2 cm', { exact: true })).toBeVisible();
   await expect(accuracy.getByText('2.5 cm class')).toBeVisible();
-  await expect(accuracy.getByText('3 checkpoints')).toBeVisible();
+  await expect(accuracy.getByText('3 checkpoints', { exact: true })).toBeVisible();
   await expect(accuracy.getByText(/this test was performed using ONLY 3 checkpoints/).first()).toBeVisible();
   await expect(accuracy.getByText(/At least 30 checkpoints/).first()).toBeVisible();
 
@@ -79,7 +79,7 @@ test('upload, process, check accuracy, download and show on the map', async ({ p
   await expect(miniMap).toBeVisible();
   await expect(miniMap.locator('.leaflet-tile-loaded').first()).toBeVisible();
   const cp1Row = accuracy.locator('tr', { hasText: 'CP1' });
-  await cp1Row.getByRole('button', { name: 'Mark' }).click();
+  await cp1Row.getByRole('button', { name: 'Mark', exact: true }).click();
   await expect(accuracy.getByText(/Click the centre of target/)).toBeVisible();
   const box = await miniMap.boundingBox();
   // FlyTo centres the map on CP1; click 15 px to its right.
