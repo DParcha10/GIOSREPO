@@ -58,6 +58,7 @@ class FakeNode:
         self.progress = 0.0
         self.error = None
         self.committed = False
+        self.offline = False
         self.log = ["[INFO] running opensfm", "Not enough features"]
         self.zip_bytes = None
 
@@ -79,6 +80,8 @@ class FakeNode:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if self.offline:
+            raise httpx.ConnectError("connection refused", request=request)
         if path == "/options":
             names = ["dsm", "dtm", "cog", "orthophoto-resolution", "feature-quality", "dem-resolution", "no-gpu"]
             return httpx.Response(200, json=[{"name": n} for n in names])
@@ -281,6 +284,60 @@ class TestLifecycle(_Base):
         self.assertEqual(rec["status"], "failed")
         self.assertIn("no GPS", rec["error_message"])
         self.assertEqual(self.registered, [])
+
+    def test_offline_node_queues_the_job_and_sends_it_later(self):
+        self.node.offline = True
+        task_id = self.svc.new_task_id()
+        rec = self.svc.create_job(task_id, "t", self._photos(), options=None)
+        self.assertEqual(rec["status"], "queued")
+        self.assertIsNone(rec["nodeodm_uuid"])
+        self.assertTrue(any("offline" in w for w in rec["warnings"]))
+
+        # Still offline: the background pass keeps it queued without failing it.
+        self.svc._last_submit[task_id] = 0.0
+        self.svc.process_pending()
+        self.assertEqual(self.svc.jobs[task_id]["status"], "queued")
+
+        # Back online: the next pass submits it with the options the user chose.
+        self.node.offline = False
+        self.svc._last_submit[task_id] = 0.0
+        self.svc.process_pending()
+        rec = self.svc.jobs[task_id]
+        self.assertEqual(rec["nodeodm_uuid"], "11111111-2222-3333-4444-555555555555")
+        self.assertTrue(self.node.committed)
+        self.assertFalse(any("offline" in w for w in rec["warnings"]))
+
+    def test_saved_options_survive_until_submission(self):
+        from app.models.schemas import NodeODMTaskOptions
+        self.node.offline = True
+        task_id = self.svc.new_task_id()
+        opts = NodeODMTaskOptions.model_validate({"featureQuality": "medium"})
+        self.svc.create_job(task_id, "t", self._photos(), options=opts)
+        self.node.offline = False
+        self.svc._last_submit[task_id] = 0.0
+        self.svc.refresh(task_id, min_interval=0)
+        self.assertIn("feature-quality", self.node.init_form["options"])
+
+    def test_cancel_a_job_that_never_reached_the_node(self):
+        self.node.offline = True
+        task_id = self.svc.new_task_id()
+        self.svc.create_job(task_id, "t", self._photos())
+        rec = self.svc.cancel_job(task_id)
+        self.assertEqual(rec["status"], "cancelled")
+
+    def test_node_dropping_out_mid_run_does_not_fail_the_job(self):
+        task_id = self.svc.new_task_id()
+        self.svc.create_job(task_id, "t", self._photos())
+        self.node.status, self.node.progress = RUNNING, 40.0
+        self.svc.refresh(task_id, min_interval=0)
+        self.node.offline = True
+        rec = self.svc.refresh(task_id, min_interval=0)
+        self.assertEqual(rec["status"], "running")
+        self.node.offline = False
+        self.node.build_zip()
+        self.node.status, self.node.progress = COMPLETED, 100.0
+        rec = self.svc.refresh(task_id, min_interval=0)
+        self.assertEqual(rec["status"], "completed")
 
     def test_needs_three_photos_and_unique_names(self):
         with self.assertRaises(ops.OdmJobError):

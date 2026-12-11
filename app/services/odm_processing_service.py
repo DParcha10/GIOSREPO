@@ -28,6 +28,7 @@ import numpy as np
 import rasterio
 
 from app.config import settings
+from app.models.schemas import NodeODMTaskOptions
 from app.services.nodeodm_client import (
     CANCELED,
     COMPLETED,
@@ -169,6 +170,9 @@ def photos_have_gps(paths: Sequence[str]) -> Optional[bool]:
     return None if unreadable else False
 
 
+WAITING_PREFIX = "The processing node is offline;"
+SUBMIT_RETRY_SECONDS = 60.0
+
 NO_GEOREFERENCE_MESSAGE = (
     "These photos have no GPS position tags and no GCP file was given, so the result "
     "can't be placed on the map. Add an OpenDroneMap gcp_list.txt, or upload the drone's "
@@ -221,6 +225,10 @@ class OdmProcessingService:
         self._lock = threading.RLock()
         self._importing: set = set()
         self._last_poll: Dict[str, float] = {}
+        self._last_submit: Dict[str, float] = {}
+        self._submitting: set = set()
+        self._worker: Optional[threading.Thread] = None
+        self._stop = threading.Event()
         self.jobs: Dict[str, Dict[str, Any]] = self._load()
 
     # -- persistence -------------------------------------------------------
@@ -321,27 +329,15 @@ class OdmProcessingService:
         if not gcp_path and photos_have_gps(image_paths) is False:
             raise OdmJobError(NO_GEOREFERENCE_MESSAGE)
 
-        client = self.client()
-        node_option_names = None
-        try:
-            node_option_names = {o.get("name") for o in client.options() if isinstance(o, dict)}
-        except NodeODMError as exc:
-            raise OdmJobError(f"The NodeODM node is not reachable: {exc}", status_code=502) from exc
-        odm_options = self.build_odm_options(options, node_option_names)
-
-        try:
-            node_uuid = client.create_task(
-                image_paths, name=f"{task_id} {project_name}"[:120], options=odm_options,
-                gcp_path=gcp_path, outputs=NODE_OUTPUTS,
-            )
-        except NodeODMError as exc:
-            raise OdmJobError(f"NodeODM rejected the task: {exc}", status_code=502) from exc
-
+        self.client()  # raises 503 when no node is configured at all
         now = _now()
         record = {
             "task_id": task_id,
             "engine": "nodeodm",
-            "nodeodm_uuid": node_uuid,
+            "nodeodm_uuid": None,
+            "input_files": [os.path.abspath(p) for p in image_paths],
+            "gcp_path": os.path.abspath(gcp_path) if gcp_path else None,
+            "requested_options": options.model_dump(exclude_unset=True, by_alias=True) if hasattr(options, "model_dump") else options,
             "project_name": project_name,
             "status": "queued",
             "stage": "queued",
@@ -355,7 +351,7 @@ class OdmProcessingService:
             "rmse_reprojection_px": 0.0,
             "gcps": [],
             "gcp_file": gcp_summary,
-            "odm_options": odm_options,
+            "odm_options": [],
             "artifacts": None,
             "layer_urls": None,
             "ortho_id": None,
@@ -368,7 +364,74 @@ class OdmProcessingService:
         with self._lock:
             self.jobs[task_id] = record
             self._save()
-        return dict(record)
+        self._submit(task_id)
+        with self._lock:
+            return dict(self.jobs[task_id])
+
+    # -- submission --------------------------------------------------------
+    def _submit(self, task_id: str) -> bool:
+        """Send a stored job to the node. When the node is offline (for example a home
+        computer that is asleep), the job stays queued here and is retried later."""
+        with self._lock:
+            rec = self.jobs[task_id]
+            if rec.get("nodeodm_uuid") or rec["status"] in ("failed", "cancelled", "completed"):
+                return bool(rec.get("nodeodm_uuid"))
+            if task_id in self._submitting:
+                return False
+            self._submitting.add(task_id)
+            self._last_submit[task_id] = time.monotonic()
+        try:
+            client = self.client()
+            node_option_names = {o.get("name") for o in client.options() if isinstance(o, dict)}
+            options = rec.get("requested_options")
+            odm_options = self.build_odm_options(
+                NodeODMTaskOptions.model_validate(options) if isinstance(options, dict) and options else None,
+                node_option_names,
+            )
+            node_uuid = client.create_task(
+                rec["input_files"], name=f"{task_id} {rec['project_name']}"[:120], options=odm_options,
+                gcp_path=rec.get("gcp_path"), outputs=NODE_OUTPUTS,
+            )
+        except (NodeODMError, OdmJobError) as exc:
+            with self._lock:
+                rec["warnings"] = [w for w in rec.get("warnings", []) if not w.startswith(WAITING_PREFIX)]
+                rec["warnings"].append(f"{WAITING_PREFIX} the job will start by itself when it is back online.")
+                logger.info("NodeODM not reachable for %s, will retry: %s", task_id, exc)
+                rec.update(stage_label="Waiting for the processing node to come online", updated_at=_now())
+                self._save()
+            return False
+        finally:
+            with self._lock:
+                self._submitting.discard(task_id)
+        with self._lock:
+            rec["warnings"] = [w for w in rec.get("warnings", []) if not w.startswith(WAITING_PREFIX)]
+            rec.update(nodeodm_uuid=node_uuid, odm_options=odm_options,
+                       stage_label="Waiting for the processing node", updated_at=_now())
+            self._save()
+        return True
+
+    def process_pending(self) -> None:
+        """One pass of the background worker: submit waiting jobs, poll running ones
+        (which also imports finished results), so nothing depends on a browser polling."""
+        for task_id in list(self.jobs):
+            try:
+                self.refresh(task_id, min_interval=0.0)
+            except Exception:  # keep the worker alive whatever one job does
+                logger.exception("Background refresh of %s failed", task_id)
+
+    def start_worker(self, interval: float = 30.0) -> None:
+        if not self.configured or self._worker is not None:
+            return
+
+        def loop():
+            while not self._stop.wait(interval):
+                self.process_pending()
+
+        self._worker = threading.Thread(target=loop, name="odm-worker", daemon=True)
+        self._worker.start()
+
+    def stop_worker(self) -> None:
+        self._stop.set()
 
     # -- polling -----------------------------------------------------------
     @staticmethod
@@ -419,6 +482,13 @@ class OdmProcessingService:
             if time.monotonic() - self._last_poll.get(task_id, 0.0) < min_interval:
                 return dict(rec)
             self._last_poll[task_id] = time.monotonic()
+            needs_submit = not rec.get("nodeodm_uuid")
+            retry_due = time.monotonic() - self._last_submit.get(task_id, 0.0) >= SUBMIT_RETRY_SECONDS
+        if needs_submit:
+            if retry_due:
+                self._submit(task_id)
+            with self._lock:
+                return dict(self.jobs[task_id])
         try:
             info = self.client().task_info(rec["nodeodm_uuid"])
         except NodeODMError as exc:
@@ -573,7 +643,8 @@ class OdmProcessingService:
     def cancel_job(self, task_id: str) -> Dict[str, Any]:
         rec = self._rec(task_id)
         try:
-            self.client().cancel(rec["nodeodm_uuid"])
+            if rec.get("nodeodm_uuid"):
+                self.client().cancel(rec["nodeodm_uuid"])
         except NodeODMError as exc:
             raise OdmJobError(f"NodeODM could not cancel the task: {exc}", status_code=502) from exc
         with self._lock:
@@ -584,6 +655,13 @@ class OdmProcessingService:
 
     def restart_job(self, task_id: str) -> Dict[str, Any]:
         rec = self._rec(task_id)
+        if not rec.get("nodeodm_uuid"):
+            with self._lock:
+                rec.update(status="queued", stage="queued", error_message=None, updated_at=_now())
+                self._last_submit.pop(task_id, None)
+                self._save()
+            self._submit(task_id)
+            return dict(self.jobs[task_id])
         try:
             self.client().restart(rec["nodeodm_uuid"])
         except NodeODMError as exc:

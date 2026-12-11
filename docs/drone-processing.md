@@ -60,6 +60,53 @@ set the same value in `GIOS_NODEODM_TOKEN`.
   Either give the backend a paid instance with a persistent disk, or run it on the
   same VM as NodeODM.
 
+## Running the node on your own computer
+
+Tiepoint's backend keeps uploaded jobs and sends them to the node when it can reach
+it. A background worker in the backend retries about once a minute and imports
+finished results by itself, so the computer only has to be on and online while a
+job is actually processing. Jobs uploaded while it is off show "Waiting for the
+processing node to come online" and start on their own later.
+
+1. **Docker:** install Docker Desktop and turn on "Start Docker Desktop when you sign
+   in". In Settings > Resources, give it as much memory as you can spare (16 GB is
+   right for about 250 photos).
+2. **NodeODM as a service:** run it once with a restart policy, so Docker brings it
+   back after every reboot or crash. Pick your own long random token:
+
+   ```bash
+   docker run -d --name nodeodm --restart unless-stopped \
+     -p 127.0.0.1:3000:3000 -v nodeodm-data:/var/www/data \
+     opendronemap/nodeodm --token YOUR_LONG_RANDOM_TOKEN
+   ```
+
+   The image runs natively on Apple Silicon and on x86.
+3. **A stable public address:** install Tailscale (on a Mac, the standalone
+   download rather than the App Store version, which Funnel needs), sign in, then
+   run once:
+
+   ```bash
+   tailscale funnel --bg 3000
+   ```
+
+   That gives a fixed `https://<computer>.<tailnet>.ts.net` address and keeps
+   serving it after reboots. Turn it off with `tailscale funnel --bg 3000 off`.
+   Funnel is free, but Tailscale applies bandwidth limits it doesn't publish, so very
+   large uploads may be slow. If you own a domain, a Cloudflare Tunnel is a sturdier
+   alternative.
+4. **Point Tiepoint at it:** on the backend host, set
+   `GIOS_NODEODM_URL=https://<computer>.<tailnet>.ts.net` and
+   `GIOS_NODEODM_TOKEN=YOUR_LONG_RANDOM_TOKEN`, then restart the backend.
+5. **Keep it awake:** let the computer sleep the display but not the system while
+   it is plugged in, and turn on automatic sign-in and "start up after power
+   failure" where the computer offers them. Docker Desktop only starts after
+   someone signs in.
+
+NodeODM deletes finished tasks after 48 hours by default
+(`--cleanup_tasks_after`). The backend imports results within a minute of a job
+finishing, as long as the backend itself is running. A host that sleeps when idle,
+like Render's free plan, imports them the next time the site is opened.
+
 ## Tested
 
 End to end against `opendronemap/nodeodm` (ODM 3.6.2, 4 cores, 16 GB):

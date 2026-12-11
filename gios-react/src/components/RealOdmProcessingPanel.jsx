@@ -116,6 +116,7 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
   };
 
   const ready = node?.configured && node?.reachable;
+  const canUpload = Boolean(node?.configured);
   const totalMb = images.reduce((sum, f) => sum + f.size, 0) / (1024 * 1024);
 
   return (
@@ -124,7 +125,8 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
         <div className={`p-3 rounded-xl border text-xs ${ready ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200' : 'border-amber-500/40 bg-amber-500/10 text-amber-200'}`}>
           {node === null && 'Checking the processing node…'}
           {node && ready && `Processing node ready: ${node.engine?.toUpperCase()} ${node.engine_version}, ${node.cpu_cores} CPU cores, ${node.queue_count} task(s) queued.`}
-          {node && !ready && (node.message || 'Drone processing is not available on this server.')}
+          {node && node.configured && !node.reachable && 'Your processing computer is offline right now. You can still upload: the job waits here and starts by itself when it comes back online.'}
+          {node && !node.configured && (node.message || 'Drone processing is not set up on this server.')}
         </div>
 
         <label className="block">
@@ -161,7 +163,7 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
           </select>
         </label>
 
-        <button onClick={handleSubmit} disabled={!ready || uploadPct !== null}
+        <button onClick={handleSubmit} disabled={!canUpload || uploadPct !== null}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 px-4 py-2.5 font-semibold text-white">
           {uploadPct !== null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
           {uploadPct !== null ? `Uploading ${uploadPct}%` : 'Upload and process'}
