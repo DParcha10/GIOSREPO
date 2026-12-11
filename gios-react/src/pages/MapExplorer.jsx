@@ -498,7 +498,11 @@ function MapFlyTo({ center, zoom, flyToTarget }) {
     if (lat && lng) map.flyTo([lat, lng], zoom || 14, { duration: 1.2 });
   }, [lat, lng, zoom, map]);
   useEffect(() => {
-    if (flyToTarget && flyToTarget.lat && flyToTarget.lng) {
+    if (flyToTarget?.bounds) {
+      // [west, south, east, north] in degrees, e.g. a finished drone survey.
+      const [w, s, e, n] = flyToTarget.bounds;
+      map.flyToBounds([[s, w], [n, e]], { padding: [40, 40], maxZoom: flyToTarget.maxZoom || 21, duration: 1.4 });
+    } else if (flyToTarget && flyToTarget.lat && flyToTarget.lng) {
       map.flyTo([flyToTarget.lat, flyToTarget.lng], flyToTarget.zoom || 14, { duration: 1.4 });
     }
   }, [flyToTarget, map]);
@@ -24520,10 +24524,16 @@ export default function MapExplorer() {
       <PhotogrammetryQueueModal
         isOpen={odmModalOpen}
         onClose={() => setOdmModalOpen(false)}
-        onApplyTileLayer={(url, name) => {
+        onApplyTileLayer={(url, name, bounds) => {
           setOdmLayerUrl(url);
           setShowOdmLayer(true);
           handleApplyTileLayer(url, { layerType: 'odm_ortho', name });
+          // A real survey covers a few hectares, usually far from where the map is
+          // looking: close the queue and zoom to it so the result is actually visible.
+          if (Array.isArray(bounds) && bounds.length === 4) {
+            setOdmModalOpen(false);
+            setCustomFlyTarget({ bounds, maxZoom: 21 });
+          }
         }}
       />
 

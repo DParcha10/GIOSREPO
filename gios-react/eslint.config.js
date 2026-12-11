@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  globalIgnores(['dist', 'test-results', 'playwright-report']),
   {
     files: ['**/*.{js,jsx}'],
     extends: [
@@ -34,5 +34,12 @@ export default defineConfig([
     // Build tooling runs in Node, not the browser.
     files: ['*.config.js', '*.cjs'],
     languageOptions: { globals: globals.node },
+  },
+  {
+    // Browser tests run in Node under Playwright; its fixtures use a `use` callback
+    // that the React hooks rules mistake for a hook.
+    files: ['e2e/**/*.js'],
+    languageOptions: { globals: globals.node },
+    rules: { 'react-hooks/rules-of-hooks': 'off' },
   },
 ])

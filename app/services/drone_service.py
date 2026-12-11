@@ -53,11 +53,17 @@ from app.models.schemas import (
 
 logger = logging.getLogger(__name__)
 
-ORTHOS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_orthos")
-UPLOADS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "uploads")
-ALLOWED_RASTER_DIRS = (ORTHOS_DIR, UPLOADS_DIR)
-MISSIONS_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_missions.json")
-ORTHOS_META_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_orthos_meta.json")
+_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+BUNDLED_ORTHOS_DIR = os.path.join(_DATA_DIR, "drone_orthos")
+# GIOS_DRONE_ORTHOS_DIR and GIOS_DRONE_ORTHOS_META_FILE keep registered orthomosaics
+# somewhere else (the browser tests use a throwaway folder, so a test run never
+# touches the tracked app/data files). The bundled demo ortho stays readable.
+ORTHOS_DIR = os.environ.get("GIOS_DRONE_ORTHOS_DIR") or BUNDLED_ORTHOS_DIR
+UPLOADS_DIR = os.path.join(_DATA_DIR, "uploads")
+_ODM_JOBS_DIR = os.environ.get("GIOS_ODM_JOBS_DIR")  # see odm_processing_service.JOBS_DIR
+ALLOWED_RASTER_DIRS = tuple(dict.fromkeys(d for d in (ORTHOS_DIR, BUNDLED_ORTHOS_DIR, UPLOADS_DIR, _ODM_JOBS_DIR) if d))
+MISSIONS_FILE = os.path.join(_DATA_DIR, "drone_missions.json")
+ORTHOS_META_FILE = os.environ.get("GIOS_DRONE_ORTHOS_META_FILE") or os.path.join(_DATA_DIR, "drone_orthos_meta.json")
 ODM_TASKS_FILE = os.environ.get("GIOS_ODM_TASKS_FILE") or os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_odm_tasks.json")
 
 os.makedirs(ORTHOS_DIR, exist_ok=True)

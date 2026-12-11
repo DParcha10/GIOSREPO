@@ -26260,6 +26260,10 @@ class DronePhotogrammetryTaskStatusResponse(BaseModel):
     accuracy: Optional[Dict[str, Any]] = Field(
         default=None, description="Summary of the latest checkpoint accuracy report (ASPRS Edition 2), if any.",
     )
+    bounds: Optional[List[float]] = Field(
+        default=None,
+        description="Extent of the finished orthophoto as [west, south, east, north] in WGS84 degrees, so the map can zoom to it.",
+    )
 
     @model_validator(mode="before")
     @classmethod

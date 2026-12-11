@@ -245,7 +245,7 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {Object.entries(selected.layerUrls || {}).map(([key, url]) => (
-                    <button key={key} onClick={() => onApplyTileLayer?.(droneProcessingUrl(url), `${selected.projectName} ${key.toUpperCase()}`)}
+                    <button key={key} onClick={() => onApplyTileLayer?.(droneProcessingUrl(url), `${selected.projectName} ${key.toUpperCase()}`, selected.bounds)}
                             className="flex items-center gap-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 px-3 py-1.5 text-xs text-white">
                       <Layers className="w-3.5 h-3.5" /> Show {key.toUpperCase()} on map
                     </button>
