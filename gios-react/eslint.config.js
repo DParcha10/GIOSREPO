@@ -30,4 +30,9 @@ export default defineConfig([
       'react-hooks/unsupported-syntax': 'warn',
     },
   },
+  {
+    // Build tooling runs in Node, not the browser.
+    files: ['*.config.js', '*.cjs'],
+    languageOptions: { globals: globals.node },
+  },
 ])

@@ -15,7 +15,6 @@ from typing import Dict, Any, List, Optional, Tuple, Sequence, Union
 
 from shapely.geometry import Point, LineString, Polygon, MultiPolygon, mapping, box, shape
 from shapely.validation import make_valid
-import geopandas as gpd
 import os
 import gc
 import warnings
@@ -547,7 +546,10 @@ class SpatialService:
         feature_count = len(features)
         filename = format_vector_export_filename(clean_layer, fmt)
 
-        # Format GeoDataFrame
+        # Format GeoDataFrame (geopandas is imported here, not at startup, to keep the
+        # server's start-up memory low; it is only needed for vector exports).
+        import geopandas as gpd
+
         gdf_data = []
         for f in features:
             props = dict(f.get("properties", {}))

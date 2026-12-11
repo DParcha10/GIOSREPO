@@ -22,10 +22,10 @@ Most of the roughly 80 analysis tools (slope stability, liquefaction, dam breach
 
 The showcase on GitHub Pages runs without a server: imagery loads straight from Planetary Computer, gauges and earthquakes from USGS, and site statistics from a dated snapshot of the server's output.
 
-The full version needs the FastAPI backend:
+The full version needs the FastAPI backend (Python 3.11):
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.lock -r requirements-dev.txt   # exact versions, plus pytest
 export JWT_SECRET=...            # 32+ random characters
 export GIOS_ADMIN_PASSWORD=...   # 12+ characters, sign in as "admin"
 uvicorn main:app --port 8000
@@ -35,7 +35,19 @@ uvicorn main:app --port 8000
 cd gios-react && npm ci && npm run dev
 ```
 
-`render.yaml` and the `Dockerfile` deploy the backend and the built web app as one service. Tests: `pytest` (432 tests).
+Or run the whole thing in Docker, which serves the built web app and the API from one container:
+
+```bash
+cp .env.example .env   # fill in JWT_SECRET and GIOS_ADMIN_PASSWORD
+docker compose up -d --build
+```
+
+[docs/deploy.md](docs/deploy.md) covers free hosting (an Oracle Cloud Always Free VM first), backups
+and what Vercel can and can't host. The assistant's optional AI chat and web search live in
+`requirements-ai.txt`.
+
+Tests: `pytest`. Every pull request runs the backend tests and the web app's lint and build on
+GitHub Actions.
 
 ## Data and credits
 

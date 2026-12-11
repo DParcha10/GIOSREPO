@@ -1,0 +1,8 @@
+# Optional: the assistant's chat providers and its web search tool.
+# Without these the assistant still runs on Ollama (if one is reachable) or its built-in replies.
+# A provider is used only when its API key is set (GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY).
+-r requirements.txt
+google-generativeai>=0.8.0
+openai>=1.40.0
+anthropic>=0.34.0
+duckduckgo-search>=6.2.0

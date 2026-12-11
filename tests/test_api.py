@@ -3,7 +3,9 @@ Tests all core APIs: Health, Auth, Events, Analysis, Time-Series, Reports, Spati
 Also tests the Assistant AI Agent: identity, memory, map marking, tab routing, web search, data analysis.
 """
 import secrets
+import socket
 import unittest
+from unittest import mock
 import warnings
 warnings.filterwarnings("ignore", category=ResourceWarning, message=".*unclosed database.*")
 from fastapi.testclient import TestClient
@@ -11,6 +13,8 @@ from main import app
 from app.database import SessionLocal
 from app.models.user import User
 from app.api.routes.auth import get_password_hash
+
+_REAL_GETADDRINFO = socket.getaddrinfo
 
 class TestGIOSApi(unittest.TestCase):
     @classmethod
@@ -3128,7 +3132,20 @@ class TestGIOSApi(unittest.TestCase):
             self.assertGreater(len(res_tile.content), 100)
             self.assertEqual(res_tile.content[:4], b"\x89PNG")
 
-    def test_stac_harvester_and_webhook_operations_api(self):
+    @mock.patch("app.services.alerting.httpx.AsyncClient")
+    @mock.patch("app.core.netguard.socket.getaddrinfo")
+    def test_stac_harvester_and_webhook_operations_api(self, fake_dns, fake_client_cls):
+        # Hermetic: the webhook URL "resolves" to a public address and the POST is captured,
+        # so this runs the same offline and in CI.
+        def resolve(host, port, *args, **kwargs):
+            if host == "hooks.slack.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", port))]
+            return _REAL_GETADDRINFO(host, port, *args, **kwargs)
+
+        fake_dns.side_effect = resolve
+        fake_client = fake_client_cls.return_value.__aenter__.return_value
+        fake_client.post = mock.AsyncMock(return_value=mock.Mock(status_code=200, text="ok"))
+
         """Test Cycle v2.5.23: Automated STAC Ingestion Watchdog, HMAC Webhooks & In-Memory Dead-Letter Queue."""
         # 1. List Subscriptions Endpoint & Aliases (versioned and unversioned)
         res_subs1 = self.client.get("/api/v1/operations/harvester/subscriptions")
@@ -3251,6 +3268,8 @@ class TestGIOSApi(unittest.TestCase):
         test_res_data = res_test_ep.json()
         self.assertEqual(test_res_data["endpointId"], "EP-DISPATCH-TEST-01")
         self.assertEqual(test_res_data["deliveryStatus"], "delivered")
+        # A real-looking Slack URL is actually sent to (it used to be skipped and reported delivered).
+        self.assertEqual(fake_client.post.await_args.args[0], "https://hooks.slack.com/services/T999/B888/X777")
         self.assertGreater(test_res_data["latencyMs"], 0.0)
         self.assertIn("dispatchedPayload", test_res_data)
 

@@ -1,0 +1,93 @@
+# Builds the server image and starts it, but only when something that changes the
+# image changes, so it doesn't spend free minutes on every PR. Also builds for Arm
+# (Oracle Cloud's free Ampere VMs) to catch a package without an Arm wheel.
+name: Docker image
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.yml
+      - .env.example
+      - requirements*.txt
+      - requirements.lock
+      - gios-react/package.json
+      - gios-react/package-lock.json
+      - .github/workflows/docker.yml
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.yml
+      - requirements*.txt
+      - requirements.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build and start the image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the compose file
+        run: cp .env.example .env && docker compose config -q
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build (x86)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: tiepoint:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start it and wait for /health
+        run: |
+          docker run -d --name tiepoint -p 8000:8000 \
+            -e JWT_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" \
+            -e GIOS_ADMIN_PASSWORD="ci-$(python3 -c 'import secrets; print(secrets.token_urlsafe(16))')" \
+            tiepoint:ci
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:8000/health; then echo; echo "healthy after ${i}x2 s"; exit 0; fi
+            sleep 2
+          done
+          docker logs tiepoint
+          exit 1
+
+      - name: Serves the web app and protects the API
+        run: |
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: text/html' http://127.0.0.1:8000/)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/v1/events)" = 401
+
+      - name: Image size
+        run: docker image ls tiepoint:ci
+
+  arm:
+    name: Build for Arm (Oracle free tier)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          tags: tiepoint:ci-arm64
+          cache-from: type=gha,scope=arm64
+          cache-to: type=gha,scope=arm64,mode=max

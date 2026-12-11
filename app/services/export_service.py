@@ -21,7 +21,6 @@ from rasterio.transform import from_bounds
 from rasterio.warp import calculate_default_transform, reproject
 import rasterio.features
 from shapely.geometry import shape, box, mapping
-import geopandas as gpd
 
 from app.config import settings
 from app.security import safe_join
@@ -520,6 +519,8 @@ class ExportService:
                         "exported_at": datetime.now(timezone.utc).isoformat(),
                         "geometry": box(min_lon, min_lat, max_lon, max_lat)
                     })
+
+                import geopandas as gpd  # only vector exports need it; keeps start-up memory low
 
                 gdf = gpd.GeoDataFrame(records, crs="EPSG:4326")
                 if target_crs != "EPSG:4326":

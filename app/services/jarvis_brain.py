@@ -15,8 +15,31 @@ import urllib.request
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 import asyncio
+import importlib.util
 
 logger = logging.getLogger(__name__)
+
+_MISSING_SDK_WARNED: set = set()
+
+
+def _sdk_installed(module: str, provider: str) -> bool:
+    """True if an optional provider SDK is installed (see requirements-ai.txt).
+
+    The AI SDKs are optional so the server image stays small; a provider whose key is
+    set but whose SDK is missing is skipped with one warning instead of failing a chat.
+    """
+    try:
+        if importlib.util.find_spec(module) is not None:
+            return True
+    except ImportError:  # a missing parent package, e.g. no "google" namespace at all
+        pass
+    if provider not in _MISSING_SDK_WARNED:
+        _MISSING_SDK_WARNED.add(provider)
+        logger.warning(
+            "%s key is set but the '%s' package is not installed; "
+            "install requirements-ai.txt to use it.", provider, module
+        )
+    return False
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 1. Assistant SYSTEM PROMPT — Defines persona, expertise, behaviour rules
@@ -319,7 +342,7 @@ async def tool_web_search(query: str, max_results: int = 5) -> Dict[str, Any]:
                 })
         return {"status": "success", "query": query, "results": results, "count": len(results)}
     except ImportError:
-        return {"status": "error", "message": "duckduckgo-search package not installed"}
+        return {"status": "error", "message": "Web search is not installed on this server (install requirements-ai.txt)."}
     except Exception as e:
         logger.warning("Web search error: %s", e)
         return {"status": "error", "message": str(e)}
@@ -615,7 +638,7 @@ class GeminiProvider(LLMProvider):
     name = "gemini"
 
     def is_available(self) -> bool:
-        return bool(os.getenv("GEMINI_API_KEY"))
+        return bool(os.getenv("GEMINI_API_KEY")) and _sdk_installed("google.generativeai", "Gemini")
 
     async def chat(self, system_prompt: str, messages: List[Dict], tools: List[Dict]) -> Dict[str, Any]:
         import google.generativeai as genai
@@ -682,7 +705,7 @@ class OpenAIProvider(LLMProvider):
     name = "openai"
 
     def is_available(self) -> bool:
-        return bool(os.getenv("OPENAI_API_KEY"))
+        return bool(os.getenv("OPENAI_API_KEY")) and _sdk_installed("openai", "OpenAI")
 
     async def chat(self, system_prompt: str, messages: List[Dict], tools: List[Dict]) -> Dict[str, Any]:
         from openai import AsyncOpenAI
@@ -731,7 +754,7 @@ class AnthropicProvider(LLMProvider):
     name = "anthropic"
 
     def is_available(self) -> bool:
-        return bool(os.getenv("ANTHROPIC_API_KEY"))
+        return bool(os.getenv("ANTHROPIC_API_KEY")) and _sdk_installed("anthropic", "Anthropic")
 
     async def chat(self, system_prompt: str, messages: List[Dict], tools: List[Dict]) -> Dict[str, Any]:
         from anthropic import AsyncAnthropic
