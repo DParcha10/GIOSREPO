@@ -9,6 +9,7 @@ import {
   listDroneProcessingTasks,
   restartDroneProcessingTask,
 } from '../api/giosApi';
+import DroneAccuracyPanel from './DroneAccuracyPanel';
 
 const POLL_MS = 5000;
 const ACTIVE = new Set(['queued', 'running', 'restarting']);
@@ -37,6 +38,8 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
   const [node, setNode] = useState(null);
   const [images, setImages] = useState([]);
   const [gcpFile, setGcpFile] = useState(null);
+  const [checkpointNames, setCheckpointNames] = useState('');
+  const [checkpointFile, setCheckpointFile] = useState(null);
   const [projectName, setProjectName] = useState('Drone survey');
   const [featureQuality, setFeatureQuality] = useState('');
   const [uploadPct, setUploadPct] = useState(null);
@@ -89,6 +92,8 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
       const task = await createDroneProcessingTask({
         images,
         gcpFile,
+        checkpointNames,
+        checkpointFile,
         projectName,
         options,
         onUploadProgress: (e) => e.total && setUploadPct(Math.round((e.loaded / e.total) * 100)),
@@ -97,6 +102,8 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
       setSelectedId(task.taskId);
       setImages([]);
       setGcpFile(null);
+      setCheckpointNames('');
+      setCheckpointFile(null);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -150,6 +157,25 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
           <input type="file" accept=".txt" onChange={(e) => setGcpFile(e.target.files?.[0] || null)}
                  className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-700 file:px-3 file:py-1.5 file:text-white" />
         </label>
+
+        <div className="p-3 rounded-xl border border-slate-700 space-y-2">
+          <div className="text-xs text-slate-300 font-semibold">Accuracy checkpoints (optional)</div>
+          <p className="text-[11px] text-slate-500">
+            Surveyed points kept out of processing and used only to test accuracy, so the report can state an
+            ASPRS accuracy class. The standard asks for at least 30.
+          </p>
+          <label className="block">
+            <span className="text-[11px] text-slate-400">Names of points in the GCP file to hold back as checkpoints (comma separated)</span>
+            <input value={checkpointNames} onChange={(e) => setCheckpointNames(e.target.value)} placeholder="CP1, CP2, CP3"
+                   disabled={!gcpFile}
+                   className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-slate-100 disabled:opacity-40" />
+          </label>
+          <label className="block">
+            <span className="text-[11px] text-slate-400">Or a separate checkpoint file (first line the CRS, then: name x y z per line)</span>
+            <input type="file" accept=".txt,.csv" onChange={(e) => setCheckpointFile(e.target.files?.[0] || null)}
+                   className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-700 file:px-3 file:py-1.5 file:text-white" />
+          </label>
+        </div>
 
         <label className="block">
           <span className="text-xs text-slate-400">Feature quality</span>
@@ -233,6 +259,10 @@ export default function RealOdmProcessingPanel({ onApplyTileLayer = null }) {
                     </a>
                   ))}
                 </div>
+                {(selected.accuracy || selected.checkpointNames?.length > 0) && (
+                  <DroneAccuracyPanel key={selected.taskId} task={selected}
+                                      onChanged={(fresh) => setTasks((prev) => prev.map((t) => (t.taskId === fresh.taskId ? fresh : t)))} />
+                )}
               </>
             )}
 

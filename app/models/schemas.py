@@ -26252,6 +26252,23 @@ class DronePhotogrammetryTaskStatusResponse(BaseModel):
     ortho_id: Optional[str] = Field(default=None, alias="orthoId")
     layer_urls: Optional[Dict[str, str]] = Field(default=None, alias="layerUrls")
     warnings: List[str] = Field(default_factory=list)
+    checkpoint_names: List[str] = Field(
+        default_factory=list, alias="checkpointNames",
+        description="Independent checkpoints withheld from processing, used for the accuracy report.",
+    )
+    accuracy: Optional[Dict[str, Any]] = Field(
+        default=None, description="Summary of the latest checkpoint accuracy report (ASPRS Edition 2), if any.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _checkpoint_names_from_inputs(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "checkpoint_names" not in data and "checkpointNames" not in data:
+            inputs = data.get("accuracy_inputs") or {}
+            names = [p.get("name") for p in inputs.get("checkpoints") or [] if p.get("name")]
+            if names:
+                data = dict(data, checkpoint_names=names)
+        return data
 
 
 class DronePhotogrammetryGCPUpdateRequest(BaseModel):

@@ -224,6 +224,11 @@ class TestLifecycle(_Base):
 
         out_dir = os.path.join(self.svc.job_dir(task_id), "outputs")
         self.assertEqual(sorted(os.listdir(out_dir)), ["dsm.tif", "orthophoto.tif", "point_cloud.laz", "report.pdf"])
+        # The node sent plain GeoTIFFs; the downloads are rewritten as valid COGs.
+        from app.utils.cog import validate_cog
+        for name in ("orthophoto.tif", "dsm.tif"):
+            ok, errors, _ = validate_cog(os.path.join(out_dir, name))
+            self.assertTrue(ok, f"{name}: {errors}")
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "jobs", "evil.txt")))
         self.assertTrue(self.svc.asset_path(task_id, "report").endswith("report.pdf"))
         with self.assertRaises(ops.OdmJobError):

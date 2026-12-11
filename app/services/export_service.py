@@ -49,6 +49,9 @@ from app.models.schemas import (
     build_export_download_url,
 )
 from app.services.data_acquisition import data_acquisition_service
+from app.core import provenance
+from app.utils.cog import validate_cog, write_cog
+from affine import Affine
 from app.services.indices import index_service
 
 logger = logging.getLogger(__name__)
@@ -62,6 +65,23 @@ MAX_JOB_AGE_HOURS = 24                           # 24-hour artifact TTL
 
 os.makedirs(EXPORT_DIR, exist_ok=True)
 
+
+
+def _grid_of(cube, bounds, nx: int, ny: int, crs: str):
+    """Geotransform of the export grid: from the cube's own pixel-centre coordinates when it
+    has them (real rasters), otherwise the requested bounds. Rows are ordered north to south."""
+    xs = cube.coords["x"].values if "x" in cube.coords else None
+    ys = cube.coords["y"].values if "y" in cube.coords else None
+    if xs is not None and ys is not None and len(xs) > 1 and len(ys) > 1:
+        if ys[1] > ys[0]:
+            cube = cube.isel(y=slice(None, None, -1))
+            ys = cube.coords["y"].values
+        dx = float(xs[1] - xs[0])
+        dy = float(ys[1] - ys[0])
+        transform = Affine(dx, 0.0, float(xs[0]) - dx / 2.0, 0.0, dy, float(ys[0]) - dy / 2.0)
+        return transform, crs, cube
+    min_lon, min_lat, max_lon, max_lat = bounds
+    return from_bounds(min_lon, min_lat, max_lon, max_lat, nx, ny), crs, cube
 
 class ExportService:
     """Manages asynchronous geospatial dataset export jobs, raster subsetting/clipping,
@@ -271,6 +291,9 @@ class ExportService:
         """
         start_time = time.time()
         logger.info("Starting export job %s (format=%s, layer=%s)", job_id, req.format, req.layer_type)
+        # Notes about generated (simulated) inputs, written into the file and the job message.
+        data_notes: List[Dict[str, str]] = []
+        notes_token = provenance._notes.set(data_notes)
 
         try:
             self._update_job_progress(job_id, ExportJobStatus.PROCESSING, 15.0, "Resolving target CRS and bounding coordinates")
@@ -300,7 +323,9 @@ class ExportService:
             )
 
             ny, nx = metadata.get("grid_dimensions", [256, 256])
-            src_transform = from_bounds(min_lon, min_lat, max_lon, max_lat, nx, ny)
+            src_transform, src_crs, cube = _grid_of(cube, (min_lon, min_lat, max_lon, max_lat), nx, ny,
+                                                    metadata.get("crs") or "EPSG:4326")
+            ny, nx = int(cube.sizes.get("y", ny)), int(cube.sizes.get("x", nx))
 
             self._update_job_progress(job_id, ExportJobStatus.PROCESSING, 50.0, "Processing band selection and applying spatial clipping")
 
@@ -314,14 +339,14 @@ class ExportService:
                 band_dict = {v.lower(): cube[v].values for v in cube.data_vars}
                 try:
                     computed_index = index_service.compute(idx_name, band_dict).astype(np.float32)
-                    band_arrays.append(computed_index)
-                    band_names.append(idx_name.upper())
                 except Exception as idx_err:
-                    logger.warning("Could not compute index %s directly, falling back: %s", idx_name, idx_err)
-                    # Fallback to first available variable
-                    first_var = next(iter(cube.data_vars))
-                    band_arrays.append(cube[first_var].values.astype(np.float32))
-                    band_names.append(str(first_var))
+                    # Exporting another band under the index's name would be wrong, so stop here.
+                    raise ValueError(
+                        f"Could not compute {idx_name.upper()} from the bands in this layer "
+                        f"({', '.join(map(str, cube.data_vars)) or 'none'}): {idx_err}"
+                    ) from idx_err
+                band_arrays.append(computed_index)
+                band_names.append(idx_name.upper())
             else:
                 for v in cube.data_vars:
                     arr = cube[v].values.astype(np.float32)
@@ -329,8 +354,9 @@ class ExportService:
                     band_names.append(str(v))
 
             if not band_arrays:
-                band_arrays.append(np.linspace(0.1, 0.8, nx * ny, dtype=np.float32).reshape(ny, nx))
-                band_names.append("BAND1")
+                raise ValueError("The layer has no data bands to export.")
+            # Masked pixels (clouds, no data) are NaN in the cube; files use -9999 as nodata.
+            band_arrays = [np.where(np.isfinite(a), a, -9999.0).astype(np.float32) for a in band_arrays]
 
             band_count = len(band_arrays)
 
@@ -363,10 +389,12 @@ class ExportService:
 
             if fmt == ExportFormat.GEOTIFF_COG:
                 # Reproject if target CRS is not EPSG:4326
-                if target_crs != "EPSG:4326":
+                if str(target_crs) != str(src_crs):
                     try:
+                        left, top = src_transform.c, src_transform.f
+                        right, bottom = left + src_transform.a * nx, top + src_transform.e * ny
                         dst_tf, dst_w, dst_h = calculate_default_transform(
-                            "EPSG:4326", target_crs, nx, ny, left=min_lon, bottom=min_lat, right=max_lon, top=max_lat
+                            src_crs, target_crs, nx, ny, left=left, bottom=bottom, right=right, top=top
                         )
                         reprojected_bands = []
                         for b_idx in range(band_count):
@@ -375,7 +403,7 @@ class ExportService:
                                 source=band_arrays[b_idx],
                                 destination=dst_arr,
                                 src_transform=src_transform,
-                                src_crs="EPSG:4326",
+                                src_crs=src_crs,
                                 dst_transform=dst_tf,
                                 dst_crs=target_crs,
                                 src_nodata=-9999.0,
@@ -388,13 +416,16 @@ class ExportService:
                         out_width = dst_w
                         out_height = dst_h
                     except Exception as rep_err:
-                        logger.warning("Reprojection to %s failed, keeping EPSG:4326: %s", target_crs, rep_err)
-                        target_crs = "EPSG:4326"
+                        raise ValueError(f"Could not reproject the export to {target_crs}: {rep_err}") from rep_err
+                else:
+                    target_crs = src_crs
 
-                # Write Cloud-Optimized GeoTIFF with internal tiling and pyramidal overviews
+                # Write a plain GeoTIFF first, then copy it with GDAL's COG driver: overviews
+                # added after the image data (the old approach) do not make a valid COG.
                 compress_method = req.compress or "deflate"
+                staging = filepath + ".staging.tif"
                 with rasterio.open(
-                    filepath,
+                    staging,
                     "w",
                     driver="GTiff",
                     height=out_height,
@@ -422,12 +453,20 @@ class ExportService:
                         LAYER_TYPE=str(req.layer_type.value if hasattr(req.layer_type, "value") else req.layer_type),
                         EXPORTED_AT=datetime.now(timezone.utc).isoformat()
                     )
+                    if data_notes:
+                        dst.update_tags(
+                            TIEPOINT_DATA="synthetic-fallback" if any(n["kind"] == "synthetic-fallback" for n in data_notes) else "simulated",
+                            TIEPOINT_DATA_NOTICE=provenance.notice_text(data_notes),
+                        )
 
-                    # Build internal pyramidal overviews if dimension permits
-                    if max(out_width, out_height) >= 64:
-                        factors = [2, 4, 8, 16]
-                        dst.build_overviews(factors, Resampling.average)
-                        dst.update_tags(ns="rio_overview", resampling="average")
+                try:
+                    write_cog(staging, filepath, compress=str(compress_method), blocksize=256)
+                finally:
+                    if os.path.exists(staging):
+                        os.remove(staging)
+                cog_ok, cog_errors, _ = validate_cog(filepath)
+                if not cog_ok:
+                    raise ValueError("The export is not a valid Cloud Optimized GeoTIFF: " + "; ".join(cog_errors))
 
             elif fmt in (ExportFormat.GEOPACKAGE, ExportFormat.GEOJSON_VECTOR):
                 # Vectorize raster into polygon contours or zones
@@ -580,7 +619,8 @@ class ExportService:
                 job_id=job_id,
                 status=ExportJobStatus.COMPLETED,
                 progress_pct=100.0,
-                message=f"Export generated successfully ({filename})",
+                message=f"Export generated successfully ({filename})"
+                        + (f". {provenance.notice_text(data_notes)}" if data_notes else ""),
                 artifact=artifact,
                 execution_time=elapsed
             )
@@ -597,12 +637,14 @@ class ExportService:
                 job_id=job_id,
                 status=ExportJobStatus.FAILED,
                 progress_pct=0.0,
-                message=f"Export failed: {str(e)}",
+                message=("Export failed: " + provenance.data_unavailable_payload(e)["detail"]
+                         if isinstance(e, provenance.DataUnavailableError) else f"Export failed: {str(e)}"),
                 execution_time=elapsed
             )
             self._save_cached_jobs()
 
         finally:
+            provenance._notes.reset(notes_token)
             gc.collect()
 
 

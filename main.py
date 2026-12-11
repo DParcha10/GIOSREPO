@@ -113,10 +113,22 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+from fastapi.responses import JSONResponse
+from app.core.provenance import DataUnavailableError, ProvenanceMiddleware, data_unavailable_payload, DATA_HEADER, NOTICE_HEADER
+
+
+@app.exception_handler(DataUnavailableError)
+async def _data_unavailable_handler(request: Request, exc: DataUnavailableError):
+    # Real data could not be read and generated data is not allowed in its place.
+    return JSONResponse(status_code=503, content=data_unavailable_payload(exc))
+
+
 async def authenticate_request(token: str) -> bool:
     return await run_in_threadpool(auth.is_valid_session, token)
 
 # Order matters: CORS is added last so it is outermost and also decorates 401 responses.
+# Innermost: labels responses that contain generated (simulated) data.
+app.add_middleware(ProvenanceMiddleware)
 app.add_middleware(RequireLoginMiddleware, authenticate=authenticate_request)
 # Serves the built web app (if present) before the login check; API calls stay protected.
 from app.sim_watermark import SimulatedTileMiddleware
@@ -129,6 +141,7 @@ app.add_middleware(
     allow_credentials="*" not in settings.cors_origins,  # never share cookies with any origin
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=[DATA_HEADER, NOTICE_HEADER, "X-Tiepoint-Source"],
 )
 
 # API Routes

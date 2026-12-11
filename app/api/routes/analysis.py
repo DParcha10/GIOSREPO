@@ -1061,6 +1061,7 @@ from app.services.unmixing_service import unmixing_service
 from app.services.true_ortho_service import true_ortho_service
 from app.services.bathymetry_service import bathymetry_service
 
+from app.core.provenance import synthetic_fallback
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/analysis", tags=["Analysis & Indices"])
@@ -2643,9 +2644,10 @@ def analyze_change_detection(req: ChangeDetectionRequest):
             post_arr = index_service.compute(base_index, band_dict_post).astype(np.float32)
             del cube_pre, cube_post, band_dict_pre, band_dict_post
     except Exception as e:
-        logger.debug("Live STAC differencing fallback to calibrated simulation: %s", e)
+        logger.debug("Live STAC differencing failed: %s", e)
 
     if pre_arr is None or post_arr is None:
+        synthetic_fallback(f"{col_str} change detection", "the before or after scene could not be read")
         gx = np.linspace(min_lon, max_lon, 128, dtype=np.float32)
         gy = np.linspace(max_lat, min_lat, 128, dtype=np.float32)
         xx, yy = np.meshgrid(gx, gy)
@@ -3217,9 +3219,10 @@ def analyze_water_quality(req: WaterQualityAnalysisRequest):
         green_arr = band_dict.get("b03", band_dict.get("green"))
         del cube, band_dict
     except Exception as e:
-        logger.debug("Live STAC water quality fallback to calibrated simulation: %s", e)
+        logger.debug("Live STAC water quality read failed: %s", e)
 
     if red_arr is None or rededge_arr is None or green_arr is None:
+        synthetic_fallback("Sentinel-2 water quality bands", "the scene's red, red-edge and green bands could not be read")
         gx = np.linspace(min_lon, max_lon, 128, dtype=np.float32)
         gy = np.linspace(max_lat, min_lat, 128, dtype=np.float32)
         xx, yy = np.meshgrid(gx, gy)
@@ -3478,9 +3481,10 @@ def analyze_lst_radiative_transfer(req: LSTAnalysisRequest):
                 ndvi_arr = (nir - red) / denom
             del cube, band_dict
     except Exception as e:
-        logger.debug("LST STAC acquisition fallback: %s", e)
+        logger.debug("LST STAC acquisition failed: %s", e)
 
     if tb_k_arr is None or ndvi_arr is None:
+        synthetic_fallback("Landsat thermal and NDVI bands", "the Landsat scene could not be read")
         gx = np.linspace(min_lon, max_lon, 128, dtype=np.float32)
         gy = np.linspace(max_lat, min_lat, 128, dtype=np.float32)
         xx, yy = np.meshgrid(gx, gy)
@@ -5340,9 +5344,10 @@ def analyze_fractional_snow_cover(req: FractionalSnowCoverRequest):
                     s_val = float(np.mean(valid_s))
             del cube, band_dict
         except Exception as e:
-            logger.debug("Live STAC snow cover fallback to calibrated simulation: %s", e)
+            logger.debug("Live STAC snow cover read failed: %s", e)
 
     if g_val is None or s_val is None:
+        synthetic_fallback("green and shortwave-infrared reflectance for snow cover", "the scene could not be read")
         g_val = 0.42
         s_val = 0.08
 
@@ -5469,9 +5474,10 @@ def analyze_aquatic_turbidity(req: AquaticTurbidityRequest):
                     n_val = float(np.mean(valid_n))
             del cube, band_dict
         except Exception as e:
-            logger.debug("Live STAC turbidity fallback to calibrated simulation: %s", e)
+            logger.debug("Live STAC turbidity read failed: %s", e)
 
     if r_val is None or n_val is None:
+        synthetic_fallback("red and near-infrared reflectance for turbidity", "the scene could not be read")
         r_val = 0.045
         n_val = 0.022
 
@@ -5672,9 +5678,10 @@ def analyze_crop_water_stress(req: CWSIAnalysisRequest):
                     canopy_t = float(np.mean(valid_t))
             del cube, band_dict
         except Exception as e:
-            logger.debug("Live STAC thermal CWSI fallback: %s", e)
+            logger.debug("Live STAC thermal CWSI read failed: %s", e)
 
     if canopy_t is None:
+        synthetic_fallback("canopy temperature for crop water stress", "the thermal scene could not be read")
         canopy_t = 30.5
 
     calc_res = calculate_crop_water_stress_index(

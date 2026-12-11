@@ -821,9 +821,12 @@ class TrendService:
                     "trend_results": trend_results
                 }
         except Exception as e:
-            logger.info("STAC cube live extraction fell back to benchmark calibration: %s", e)
-            
-        # Fallback: Generate calibrated synthetic multi-decadal raster stack
+            logger.info("STAC cube live extraction failed: %s", e)
+
+        # Real multi-year extraction is not built yet (data_acquisition has no load_stac_cube),
+        # so this always generates an example trend. Say so on the response.
+        from app.core.provenance import mark_simulated
+        mark_simulated("multi-year raster trend", "Real multi-year extraction is not built yet; this trend is a generated example.")
         obs, matched_scene = self.generate_multi_decadal_trajectory(
             aoi_name="decadal_aoi",
             target_index=norm_idx,
