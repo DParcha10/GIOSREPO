@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     default_rescale: str = "-0.2,0.6"
     tile_size_px: int = 256
     max_drone_zoom: int = 24
+
+    # Drone photogrammetry: a NodeODM node (https://github.com/OpenDroneMap/NodeODM).
+    # Leave nodeodm_url empty to turn processing off; requests then fail with 503.
+    nodeodm_url: str = ""
+    nodeodm_token: str = ""
+    nodeodm_timeout_seconds: float = 60.0
+    odm_max_images: int = 2000
     
     # Scientific Calibration Constants
     sentinel2_pb_offset_date: str = "2022-01-25"
