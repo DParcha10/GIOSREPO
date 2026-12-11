@@ -7524,6 +7524,61 @@ export const getOdmTaskStatus = async (taskId) => {
  * 
  * @returns {Promise<{total_count: number, tasks: ODMTaskResponse[]}>} List of recorded tasks
  */
+// ----------------------------------------------------------------------------
+// Real drone processing (OpenDroneMap through a NodeODM node)
+// ----------------------------------------------------------------------------
+
+const droneApiBase = () => (import.meta?.env?.VITE_API_BASE_URL ?? (import.meta?.env?.DEV ? 'http://localhost:8000' : ''));
+
+/** Absolute URL for a path the backend returns, such as a tile template or an export link. */
+export const droneProcessingUrl = (path) => (path && path.startsWith('/') ? `${droneApiBase()}${path}` : path);
+
+/** Whether the server has a NodeODM node configured and reachable. */
+export const getDroneProcessingNode = async () => {
+  const response = await giosApi.get('/api/v1/drone/photogrammetry/node');
+  return response.data;
+};
+
+/**
+ * Uploads drone photos (and an optional OpenDroneMap gcp_list.txt) and starts real processing.
+ * @param {{images: File[], gcpFile?: File, projectName?: string, options?: object, onUploadProgress?: Function}} params
+ */
+export const createDroneProcessingTask = async ({ images, gcpFile, projectName, options, onUploadProgress }) => {
+  const form = new FormData();
+  images.forEach((file) => form.append('images', file, file.name));
+  if (gcpFile) form.append('gcp_file', gcpFile, gcpFile.name);
+  form.append('project_name', projectName || 'Drone survey');
+  if (options && Object.keys(options).length) form.append('options', JSON.stringify(options));
+  const response = await giosApi.post('/api/v1/drone/photogrammetry/tasks/upload', form, {
+    // The instance default is JSON, which would make axios serialise the FormData;
+    // multipart lets the browser set its own boundary.
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 0,
+    onUploadProgress,
+  });
+  return response.data;
+};
+
+export const getDroneProcessingTask = async (taskId) => {
+  const response = await giosApi.get(`/api/v1/drone/photogrammetry/tasks/${encodeURIComponent(taskId)}`);
+  return response.data;
+};
+
+export const listDroneProcessingTasks = async () => {
+  const response = await giosApi.get('/api/v1/drone/photogrammetry/tasks');
+  return (response.data || []).filter((t) => t.engine === 'nodeodm');
+};
+
+export const cancelDroneProcessingTask = async (taskId) => {
+  const response = await giosApi.post(`/api/v1/drone/photogrammetry/tasks/${encodeURIComponent(taskId)}/cancel`);
+  return response.data;
+};
+
+export const restartDroneProcessingTask = async (taskId) => {
+  const response = await giosApi.post(`/api/v1/drone/photogrammetry/tasks/${encodeURIComponent(taskId)}/restart`);
+  return response.data;
+};
+
 export const listOdmTasks = async () => {
   const response = await giosApi.get('/api/v1/drone/odm-tasks');
   return response.data;

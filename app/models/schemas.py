@@ -26245,6 +26245,13 @@ class DronePhotogrammetryTaskStatusResponse(BaseModel):
     error_message: Optional[str] = Field(default=None, alias="errorMessage")
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(), alias="createdAt")
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(), alias="updatedAt")
+    engine: str = Field(
+        default="simulated",
+        description="'nodeodm' for a real OpenDroneMap run; 'simulated' for demo records with made-up progress.",
+    )
+    ortho_id: Optional[str] = Field(default=None, alias="orthoId")
+    layer_urls: Optional[Dict[str, str]] = Field(default=None, alias="layerUrls")
+    warnings: List[str] = Field(default_factory=list)
 
 
 class DronePhotogrammetryGCPUpdateRequest(BaseModel):

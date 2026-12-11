@@ -85,10 +85,16 @@ async def lifespan(app: FastAPI):
     
     # Spawn background agent
     daemon_task = asyncio.create_task(data_anomaly_daemon())
+
+    # Sends queued drone jobs to the NodeODM node and imports finished results,
+    # retrying while the node (for example a home computer) is offline.
+    from app.services.odm_processing_service import odm_processing_service
+    odm_processing_service.start_worker()
     
     yield
     
     daemon_task.cancel()
+    odm_processing_service.stop_worker()
     try:
         alert_engine.scheduler.shutdown(wait=False)
     except Exception:

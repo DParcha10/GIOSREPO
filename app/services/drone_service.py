@@ -229,9 +229,14 @@ class DroneService:
         file_path: str,
         mission_name: str = "UAV Survey",
         payload: str = "Multispectral + RGB",
-        ortho_id: Optional[str] = None
+        ortho_id: Optional[str] = None,
+        provenance: str = "upload"
     ) -> Dict[str, Any]:
-        """Validates georeferencing, computes metric GSD, builds COG pyramids, and registers orthomosaic."""
+        """Validates georeferencing, computes metric GSD, builds COG pyramids, and registers orthomosaic.
+
+        ``provenance`` records where the raster came from ("upload" or "nodeodm"), so
+        the tile endpoint can tell real surveys from the bundled synthetic demo.
+        """
         file_path = resolve_geotiff(file_path, ALLOWED_RASTER_DIRS)
         if ortho_id:
             validate_ortho_id(ortho_id)
@@ -246,23 +251,24 @@ class DroneService:
             metric_gsd_cm = self.calculate_metric_gsd(src)
             band_count = src.count
             width, height = src.width, src.height
-            bbox = (bounds.left, bounds.bottom, bounds.right, bounds.top)
+            native_bbox = (bounds.left, bounds.bottom, bounds.right, bounds.top)
+            # Store bounds as lon/lat: get_ortho_bbox and tile lookups treat them that way,
+            # and ODM orthophotos come out in UTM metres.
+            if src.crs is not None and not src.crs.is_geographic:
+                from rasterio.warp import transform_bounds
+                bbox = tuple(transform_bounds(src.crs, "EPSG:4326", *native_bbox, densify_pts=21))
+            else:
+                bbox = native_bbox
 
             # Generate internal tiling and overviews if not already COG
             is_cog = src.is_tiled and len(src.overviews(1)) > 0
             if not is_cog:
                 logger.info("Converting %s to Cloud-Optimized GeoTIFF...", file_path)
-                profile = src.profile.copy()
-                profile.update(
-                    tiled=True,
-                    blockxsize=256,
-                    blockysize=256,
-                    compress="deflate"
-                )
-                with rasterio.open(cog_path, "w", **profile) as dst:
-                    for i in range(1, band_count + 1):
-                        dst.write(src.read(i), i)
-                    dst.build_overviews([2, 4, 8, 16], Resampling.nearest)
+                # GDAL's COG driver puts the overviews before the image data, which
+                # building overviews after a plain write does not.
+                from rasterio.shutil import copy as rio_copy
+                rio_copy(src, cog_path, driver="COG", compress="DEFLATE", blocksize=256,
+                         overview_resampling="AVERAGE")
                 final_path = cog_path
                 is_cog = True
             else:
@@ -282,6 +288,8 @@ class DroneService:
             "height": height,
             "is_cog": is_cog,
             "sensor_payload": payload,
+            "provenance": provenance,
+            "native_bounds": native_bbox,
             "status": DroneStatus.READY.value
         }
         self.registered_orthos[oid] = meta
@@ -335,52 +343,9 @@ class DroneService:
             try:
                 # Re-check: records saved by older versions may point anywhere.
                 raster_path = resolve_geotiff(meta["file_path"], ALLOWED_RASTER_DIRS)
-                with rasterio.open(raster_path, driver="GTiff") as src:
-                    # Check intersection with raster bounds
-                    rb = src.bounds
-                    raster_box = box(rb.left, rb.bottom, rb.right, rb.top)
-                    if not tile_box.intersects(raster_box):
-                        # Transparent tile
-                        empty_arr = np.zeros((256, 256, 4), dtype=np.uint8)
-                        img = Image.fromarray(empty_arr, "RGBA")
-                        with io.BytesIO() as buf:
-                            img.save(buf, format="PNG")
-                            png_bytes = buf.getvalue()
-                        del img
-                        del empty_arr
-                        return png_bytes
-
-                    # Read window
-                    win = from_bounds(lon_min, lat_min, lon_max, lat_max, src.transform)
-                    bands_to_read = min(3, src.count)
-                    tile_data = src.read(
-                        indexes=list(range(1, bands_to_read + 1)),
-                        window=win,
-                        out_shape=(bands_to_read, 256, 256),
-                        resampling=Resampling.bilinear,
-                        boundless=True,
-                        fill_value=0
-                    )
-                    
-                    if bands_to_read == 3:
-                        rgb = np.moveaxis(tile_data, 0, -1)
-                    else:
-                        rgb = np.repeat(tile_data[0][:, :, np.newaxis], 3, axis=2)
-
-                    # Alpha channel
-                    mask = (rgb.sum(axis=2) > 0).astype(np.uint8) * 255
-                    rgba = np.dstack([rgb.astype(np.uint8), mask])
-
-                    img = Image.fromarray(rgba, "RGBA")
-                    with io.BytesIO() as buf:
-                        img.save(buf, format="PNG")
-                        png_bytes = buf.getvalue()
-                    del img
-                    del rgba
-                    del rgb
-                    del mask
-                    del tile_data
-                    return png_bytes
+                from app.services.raster_tiles import render_tile, transparent_tile
+                png_bytes = render_tile(raster_path, z, x, y, mode="rgb")
+                return png_bytes if png_bytes is not None else transparent_tile()
             except Exception as e:
                 logger.warning("Error reading drone COG tile: %s", e)
 

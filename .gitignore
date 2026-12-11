@@ -24,3 +24,7 @@ data/jarvis_memory.json
 app/data/jarvis_memory.json
 app/data/drone_missions.json
 results.xml
+
+# Real drone processing: uploaded photos, ODM outputs and the job list.
+app/data/uploads/
+app/data/odm_jobs.json

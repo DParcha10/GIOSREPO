@@ -1,5 +1,6 @@
 """Drone fleet, mission management, and centimeter-scale orthomosaic tile endpoints."""
 import os
+import re
 import json
 import logging
 import shutil
@@ -63,6 +64,7 @@ from app.models.schemas import (
     DronePhotogrammetryAffineSolveResponse,
     NodeODMLifecycleStatus,
     NodeODMPipelineStage,
+    NodeODMTaskOptions,
     DRONE_PHOTOGRAMMETRY_TILE_METRIC_CONFIGS
 )
 
@@ -274,7 +276,8 @@ async def get_drone_tile(ortho_id: str, z: int, x: int, y: int):
     """Serve dynamic centimeter-scale drone COG tiles up to Zoom 22."""
     meta = drone_service.registered_orthos.get(ortho_id) or {}
     uploads = os.path.realpath(UPLOADS_DIR) + os.sep
-    if not os.path.realpath(meta.get("file_path", "") or "/nonexistent").startswith(uploads):
+    in_uploads = os.path.realpath(meta.get("file_path", "") or "/nonexistent").startswith(uploads)
+    if not (in_uploads or meta.get("provenance") in ("upload", "nodeodm")):
         # Only surveys a user uploaded are real; the bundled demo raster is synthetic,
         # so show nothing rather than fake imagery.
         from app.services.real_tiles import TRANSPARENT_PNG
@@ -616,11 +619,150 @@ async def get_drone_csf_tile(
 # CYCLE v2.5.24: DECOUPLED NODEODM DRONE PHOTOGRAMMETRY & GCP GEOREFERENCING
 # ============================================================================
 
+from app.services.odm_processing_service import (
+    ASSET_MEDIA_TYPES,
+    IMAGE_EXTENSIONS,
+    OdmJobError,
+    odm_processing_service,
+)
+
+_UPLOAD_NAME = re.compile(r"^[A-Za-z0-9_.()+ -]{1,200}$")
+
+
+def _odm_http_error(exc: OdmJobError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+def _is_real_task(task_id: str) -> bool:
+    return task_id in odm_processing_service.jobs
+
+
+def _save_upload(upload: UploadFile, dest: str) -> None:
+    written = 0
+    with open(dest, "wb") as fh:
+        while True:
+            chunk = upload.file.read(1024 * 1024)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > MAX_UPLOAD_BYTES:
+                raise OdmJobError(
+                    f"{upload.filename} is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.", 413)
+            fh.write(chunk)
+
+
+@router.get("/photogrammetry/node")
+def get_photogrammetry_node_status():
+    """Whether a NodeODM processing node is configured and reachable."""
+    return odm_processing_service.node_status()
+
+
+@router.post("/photogrammetry/tasks/upload", response_model=DronePhotogrammetryTaskStatusResponse)
+def create_real_photogrammetry_task(
+    images: List[UploadFile] = File(..., description="Overlapping drone photos (JPEG/TIFF/PNG/DNG), at least 3."),
+    gcp_file: Optional[UploadFile] = File(None, description="Optional OpenDroneMap gcp_list.txt."),
+    project_name: str = Form("Drone survey"),
+    options: Optional[str] = Form(None, description="Optional JSON object of NodeODMTaskOptions fields."),
+):
+    """Run real OpenDroneMap processing on uploaded photos through the configured NodeODM node."""
+    if not odm_processing_service.configured:
+        raise HTTPException(
+            status_code=503,
+            detail="Drone processing is not set up on this server: set GIOS_NODEODM_URL to a NodeODM node.",
+        )
+    from app.config import settings
+    if len(images) > settings.odm_max_images:
+        raise HTTPException(status_code=400, detail=f"At most {settings.odm_max_images} photos per task.")
+    opts = None
+    if options:
+        try:
+            opts = NodeODMTaskOptions.model_validate(json.loads(options))
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"options is not valid: {exc}")
+
+    task_id = odm_processing_service.new_task_id()
+    job_dir = odm_processing_service.job_dir(task_id)
+    input_dir = os.path.join(job_dir, "inputs")
+    os.makedirs(input_dir, exist_ok=True)
+    try:
+        image_paths = []
+        seen = set()
+        for upload in images:
+            name = os.path.basename(upload.filename or "")
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in IMAGE_EXTENSIONS:
+                raise OdmJobError(f"{name or 'A file'} is not a supported photo type (JPEG, TIFF, PNG or DNG).")
+            if not _UPLOAD_NAME.match(name) or name.startswith("."):
+                raise OdmJobError(f"Rename {name!r}: use letters, digits, spaces, dots, dashes and underscores only.")
+            if name.lower() in seen:
+                raise OdmJobError(f"Two photos are named {name}.")
+            seen.add(name.lower())
+            dest = os.path.join(input_dir, name)
+            _save_upload(upload, dest)
+            image_paths.append(dest)
+        gcp_path = None
+        if gcp_file is not None and (gcp_file.filename or ""):
+            gcp_path = os.path.join(job_dir, "gcp_list.txt")
+            _save_upload(gcp_file, gcp_path)
+        record = odm_processing_service.create_job(
+            task_id=task_id, project_name=project_name.strip()[:200] or "Drone survey",
+            image_paths=image_paths, gcp_path=gcp_path, options=opts,
+        )
+    except OdmJobError as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise _odm_http_error(exc)
+    except Exception:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        logger.exception("Creating NodeODM task failed")
+        raise HTTPException(status_code=500, detail="Could not create the processing task.")
+    return DronePhotogrammetryTaskStatusResponse.model_validate(record)
+
+
+@router.get("/photogrammetry/tasks/{task_id}/export/{asset}")
+def export_photogrammetry_asset(task_id: str, asset: str):
+    """Download a product of a finished real task: orthophoto, dsm, dtm, point_cloud or report."""
+    from fastapi.responses import FileResponse
+    try:
+        path = odm_processing_service.asset_path(task_id, asset)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+    filename = f"{task_id}_{os.path.basename(path)}"
+    return FileResponse(path, media_type=ASSET_MEDIA_TYPES.get(asset, "application/octet-stream"), filename=filename)
+
+
+def _real_task_tile(task_id: str, metric: str, z: int, x: int, y: int, colormap: Optional[str] = None):
+    from app.services.raster_tiles import render_tile, transparent_tile
+    metric = (metric or "orthophoto").lower()
+    rec = odm_processing_service.jobs.get(task_id) or {}
+    png = None
+    if rec.get("imported") and metric in ("orthophoto", "dsm", "dtm"):
+        try:
+            path = odm_processing_service.asset_path(task_id, metric)
+            if metric == "orthophoto":
+                png = render_tile(path, z, x, y, mode="rgb")
+            else:
+                rng = (rec.get("dem_ranges") or {}).get(metric) or [None, None]
+                png = render_tile(path, z, x, y, mode="elevation", vmin=rng[0], vmax=rng[1],
+                                  colormap=colormap or "terrain")
+        except OdmJobError:
+            png = None
+        except Exception:
+            logger.exception("Rendering %s tile for %s failed", metric, task_id)
+            png = None
+    return Response(
+        content=png if png is not None else transparent_tile(),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=3600" if png else "no-cache",
+                 "X-Tiepoint-Source": f"nodeodm:{task_id}:{metric}" if png else "none"},
+    )
+
+
 @router.get("/photogrammetry/tasks", response_model=List[DronePhotogrammetryTaskStatusResponse])
 async def list_drone_photogrammetry_tasks():
     """Lists all registered drone photogrammetry tasks."""
+    real = odm_processing_service.list_jobs()
     tasks = drone_service.list_photogrammetry_tasks()
-    return [DronePhotogrammetryTaskStatusResponse.model_validate(t) for t in tasks]
+    return [DronePhotogrammetryTaskStatusResponse.model_validate(t) for t in real + tasks]
 
 
 @router.post("/photogrammetry/tasks", response_model=DronePhotogrammetryTaskStatusResponse)
@@ -633,6 +775,11 @@ async def create_drone_photogrammetry_task(req: DronePhotogrammetryTaskCreateReq
 @router.get("/photogrammetry/tasks/{task_id}", response_model=DronePhotogrammetryTaskStatusResponse)
 async def get_drone_photogrammetry_task_status(task_id: str):
     """Retrieves real-time execution status and product deliverables for a photogrammetry mission."""
+    if _is_real_task(task_id):
+        try:
+            return DronePhotogrammetryTaskStatusResponse.model_validate(odm_processing_service.get_job(task_id))
+        except OdmJobError as exc:
+            raise _odm_http_error(exc)
     task = drone_service.get_photogrammetry_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail=f"Photogrammetry task '{task_id}' not found.")
@@ -642,6 +789,13 @@ async def get_drone_photogrammetry_task_status(task_id: str):
 @router.post("/photogrammetry/tasks/{task_id}/cancel", response_model=DronePhotogrammetryCancelResponse)
 async def cancel_drone_photogrammetry_task(task_id: str):
     """Aborts an active or queued drone photogrammetry mission."""
+    if _is_real_task(task_id):
+        try:
+            odm_processing_service.cancel_job(task_id)
+        except OdmJobError as exc:
+            raise _odm_http_error(exc)
+        return DronePhotogrammetryCancelResponse(task_id=task_id, status="cancelled",
+                                                 message="Processing cancelled on the NodeODM node.")
     res = drone_service.cancel_photogrammetry_task(task_id)
     return DronePhotogrammetryCancelResponse.model_validate(res)
 
@@ -649,6 +803,11 @@ async def cancel_drone_photogrammetry_task(task_id: str):
 @router.post("/photogrammetry/tasks/{task_id}/restart", response_model=DronePhotogrammetryTaskStatusResponse)
 async def restart_drone_photogrammetry_task(task_id: str):
     """Restarts a failed or cancelled photogrammetry task."""
+    if _is_real_task(task_id):
+        try:
+            return DronePhotogrammetryTaskStatusResponse.model_validate(odm_processing_service.restart_job(task_id))
+        except OdmJobError as exc:
+            raise _odm_http_error(exc)
     task = drone_service.restart_photogrammetry_task(task_id)
     return DronePhotogrammetryTaskStatusResponse.model_validate(task)
 
@@ -686,6 +845,8 @@ async def get_drone_photogrammetry_tile_router_alias(
     rescale: Optional[str] = None
 ):
     """Dynamic XYZ tile streaming for drone photogrammetry orthophoto mosaic."""
+    if _is_real_task(task_id):
+        return _real_task_tile(task_id, "orthophoto", z, x, y)
     from app.services.tile_service import tile_service
     png_bytes = tile_service.render_drone_photogrammetry_tile(
         task_id=task_id,
@@ -716,6 +877,8 @@ async def get_drone_photogrammetry_tile_metric_router_alias(
     rescale: Optional[str] = None
 ):
     """Dynamic XYZ tile streaming for drone photogrammetry multimodal raster metric."""
+    if _is_real_task(task_id):
+        return _real_task_tile(task_id, metric, z, x, y, colormap)
     from app.services.tile_service import tile_service
     png_bytes = tile_service.render_drone_photogrammetry_tile(
         task_id=task_id,
