@@ -354,7 +354,7 @@ async def get_drone_direct_georeferencing_tile(mission_id: str, z: int, x: int, 
 # T-121: NODEODM ASYNCHRONOUS PHOTOGRAMMETRY WORKER QUEUE & TILE STREAMING
 # ============================================================================
 
-ODM_TASKS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "drone_odm_tasks.json")
+ODM_TASKS_FILE = os.environ.get("GIOS_ODM_TASKS_FILE") or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "drone_odm_tasks.json")
 
 def _load_odm_tasks() -> Dict[str, Any]:
     if os.path.exists(ODM_TASKS_FILE):

@@ -1,12 +1,25 @@
 .git
+.github
 .env
 .env.*
+!.env.example
 *.local
+*.log
 frontend
+venv
+.venv
 **/__pycache__
 .pytest_cache
+tests
 *.db
 data/uploads/*
+app/data/uploads
+app/data/odm_jobs.json
+.gios_cache
 results.xml
 gios-react/node_modules
 gios-react/dist
+# Runtime state the app writes into a working copy (also gitignored).
+data/hazard_events.json
+data/jarvis_memory.json
+app/data/drone_missions.json

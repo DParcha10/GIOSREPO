@@ -1,22 +1,75 @@
-version: '3.8'
+# Run Tiepoint on one machine (for example a free Oracle Cloud VM). Full steps: docs/deploy.md
+#
+#   cp .env.example .env        # then fill in the secrets
+#   docker compose up -d --build
+#
+# Optional extras, switched on with profiles:
+#   --profile odm     also run a NodeODM processing node on this machine
+#   --profile https   put Caddy in front, with automatic HTTPS for TIEPOINT_DOMAIN
+#   e.g. docker compose --profile odm --profile https up -d --build
+
+# A fixed project name keeps volume names predictable (tiepoint_tiepoint-data and so on).
+name: tiepoint
 
 services:
-  gios-backend:
-    build: .
-    container_name: gios_platform
-    ports:
-      - "8000:8000"
+  tiepoint:
+    build:
+      context: .
+      args:
+        WITH_AI: ${WITH_AI:-false}
+    image: tiepoint:latest
+    env_file: .env
     environment:
-      - GIOS_DEBUG=True
-      - JWT_SECRET=${JWT_SECRET:-}
-      - GIOS_ADMIN_PASSWORD=${GIOS_ADMIN_PASSWORD:-}
-      - GIOS_ALLOW_REGISTRATION=${GIOS_ALLOW_REGISTRATION:-false}
-      - GIOS_COOKIE_SECURE=${GIOS_COOKIE_SECURE:-false}
-      - GIOS_MAX_CLOUD_COVER=30.0
+      # The database lives in the data volume (also set in the Dockerfile).
+      TIEPOINT_DATABASE_URL: sqlite:////app/data/gios.db
+    ports:
+      # Only this machine can reach it directly. Publish it with Tailscale Funnel or the
+      # https profile below instead of opening port 8000 to the internet.
+      - "127.0.0.1:8000:8000"
     volumes:
-      - .:/app
-      - gios_cache:/app/.gios_cache
+      - tiepoint-data:/app/data
+      - tiepoint-app-data:/app/app/data
+      - tiepoint-cache:/app/.gios_cache
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  nodeodm:
+    profiles: ["odm"]
+    image: opendronemap/nodeodm:latest
+    # Reachable only from the tiepoint container (no published port); the token is a second lock.
+    command: ["--token", "${NODEODM_TOKEN:-}"]
+    volumes:
+      - nodeodm-data:/var/www/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2
+    # Caddy gets and renews the HTTPS certificate for TIEPOINT_DOMAIN by itself.
+    command: ["caddy", "reverse-proxy", "--from", "${TIEPOINT_DOMAIN:-localhost}", "--to", "tiepoint:8000"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - tiepoint
     restart: unless-stopped
 
 volumes:
-  gios_cache:
+  tiepoint-data:
+  tiepoint-app-data:
+  tiepoint-cache:
+  nodeodm-data:
+  caddy-data:
+  caddy-config:

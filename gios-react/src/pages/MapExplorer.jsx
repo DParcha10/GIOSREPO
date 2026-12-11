@@ -24,7 +24,6 @@ import {
   Move, Trees, Cloud, HardDrive, ArrowUpRight, TrendingUp, CloudSnow,
   Cpu, Bell, BellRing, CloudRain, Zap, Clock, RotateCcw, Camera, Calculator, PieChart
 } from 'lucide-react';
-import useAuthStore from '../store/authStore';
 import { useNavigate, Link } from 'react-router-dom';
 import giosApi, { 
   calculateBurnSeverity,
@@ -573,7 +572,6 @@ function MapInteractions({
 }
 
 export default function MapExplorer() {
-  const { logout } = useAuthStore();
   const navigate = useNavigate();
   const mapContainerRef = useRef(null);
 
@@ -621,7 +619,6 @@ export default function MapExplorer() {
   const [rescaleMin, setRescaleMin] = useState(-0.2);
   const [rescaleMax, setRescaleMax] = useState(0.6);
   const [layerOpacity, setLayerOpacity] = useState(0.85);
-  const [tileLoading, setTileLoading] = useState(false);
   const [symbologyPanelOpen, setSymbologyPanelOpen] = useState(false);
 
   // T-11 Drone-Zoom & Upload Modal State
@@ -4399,11 +4396,6 @@ export default function MapExplorer() {
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
-  };
-
   // Filtered Events
   const siteAssessments = useSiteAssessments(events);
   const filteredEvents = events.filter(evt => {
@@ -4675,14 +4667,6 @@ export default function MapExplorer() {
     [selectedEvent.lat - aoiHalf, selectedEvent.lng - aoiHalf]
   ] : [];
 
-  const spectralColor = selectedEvent?.category === 'hab' 
-    ? 'var(--color-primary)' 
-    : selectedEvent?.category === 'inundation' 
-    ? 'var(--color-secondary)' 
-    : selectedEvent?.category === 'wildfire' 
-    ? '#f97316' 
-    : 'var(--color-danger)';
-
   return (
     <div className="flex flex-col flex-1 min-h-0 w-full overflow-hidden text-stone-200 font-sans select-none">
       
@@ -4900,10 +4884,6 @@ export default function MapExplorer() {
                 maxNativeZoom={18}
                 maxZoom={22}
                 keepBuffer={4}
-                eventHandlers={{
-                  loading: () => setTileLoading(true),
-                  load: () => setTileLoading(false)
-                }}
               />
             )}
 
@@ -4916,10 +4896,6 @@ export default function MapExplorer() {
                 maxNativeZoom={18}
                 maxZoom={22}
                 keepBuffer={4}
-                eventHandlers={{
-                  loading: () => setTileLoading(true),
-                  load: () => setTileLoading(false)
-                }}
               />
             )}
 
@@ -4936,10 +4912,6 @@ export default function MapExplorer() {
                 maxNativeZoom={18}
                 maxZoom={22}
                 keepBuffer={4}
-                eventHandlers={{
-                  loading: () => setTileLoading(true),
-                  load: () => setTileLoading(false)
-                }}
               />
             )}
 

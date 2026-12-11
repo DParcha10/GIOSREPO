@@ -1,0 +1,3 @@
+# Tests and local development.
+-r requirements.txt
+pytest>=8.0

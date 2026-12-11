@@ -1,0 +1,70 @@
+# Runs on every pull request (any target branch) and on pushes to main.
+# Kept lean for GitHub's free minutes: dependency caches, a 20-minute cap, and
+# superseded runs on the same PR are cancelled when a new commit is pushed.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            requirements.lock
+            requirements-dev.txt
+
+      - name: Install the exact versions from requirements.lock
+        run: uv pip install --system -r requirements.lock pytest
+
+      - name: Check requirements.lock still satisfies requirements.txt
+        run: |
+          uv pip install --system --dry-run -r requirements.txt 2>&1 | tee /tmp/lock-check.txt
+          if ! grep -q "Would make no changes" /tmp/lock-check.txt; then
+            echo "::error::requirements.txt changed but requirements.lock was not regenerated. Run: uv pip compile requirements.txt --universal --python-version 3.11 -o requirements.lock"
+            exit 1
+          fi
+
+      - name: Run the test suite (offline-safe)
+        run: python -m pytest -q -p no:cacheprovider
+
+  frontend:
+    name: Web app lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: gios-react
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: gios-react/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build

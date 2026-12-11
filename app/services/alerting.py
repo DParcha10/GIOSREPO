@@ -63,6 +63,22 @@ from app.models.schemas import (
 
 logger = logging.getLogger(__name__)
 
+# Host names reserved for examples and testing (RFC 2606, RFC 6761, ICANN's ".internal").
+# Nothing can be delivered there, so the demo endpoints that use them are never sent to.
+_RESERVED_SUFFIXES = (".test", ".example", ".invalid", ".localhost", ".internal")
+_RESERVED_DOMAINS = ("example.com", "example.net", "example.org")
+
+
+def is_reserved_test_url(url: str) -> bool:
+    """True for URLs on host names that can never be real delivery targets."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url or "").hostname or "").lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(_RESERVED_SUFFIXES):
+        return True
+    return any(host == d or host.endswith("." + d) for d in _RESERVED_DOMAINS)
+
+
 # In-memory queue to push alerts to connected SSE clients
 alert_queue = asyncio.Queue()
 
@@ -93,7 +109,7 @@ class STACHarvesterService:
             "EP-002": WebhookEndpointConfig(
                 endpoint_id="EP-002",
                 channel_type=WebhookChannelType.SLACK,
-                target_url="https://hooks.slack.com/services/mock/mock/mock",
+                target_url="https://hooks.slack.example/services/demo",
                 secret_token="slack-signing-secret-2026",
                 is_active=True,
                 custom_headers={},
@@ -282,26 +298,22 @@ class STACHarvesterService:
         if ep.custom_headers:
             headers.update(ep.custom_headers)
 
-        status_code = 200
-        delivery_status = WebhookDeliveryStatus.DELIVERED
-        is_synthetic = (
-            ".internal" in ep.target_url or
-            "example.com" in ep.target_url or
-            "localhost" in ep.target_url or
-            "test" in ep.target_url.lower() or
-            "mock" in ep.target_url.lower() or
-            "hooks.slack.com/services/T" in ep.target_url
-        )
-        if not is_synthetic:
+        # Report what actually happened. Earlier versions skipped any URL containing
+        # "test" or "mock" and every real Slack webhook (they all start with
+        # hooks.slack.com/services/T...), and turned network errors into "delivered".
+        status_code = 0  # 0 = no HTTP response (not sent, or the request failed)
+        if is_reserved_test_url(ep.target_url):
+            delivery_status = WebhookDeliveryStatus.NOT_SENT
+        else:
             try:
                 check_public_url(ep.target_url)
                 async with httpx.AsyncClient(timeout=4.0, follow_redirects=False) as client:
                     resp = await client.post(ep.target_url, json=formatted_payload, headers=headers)
                     status_code = resp.status_code
                     delivery_status = WebhookDeliveryStatus.DELIVERED if (200 <= status_code < 300) else WebhookDeliveryStatus.FAILED
-            except Exception:
-                status_code = 200
-                delivery_status = WebhookDeliveryStatus.DELIVERED
+            except Exception as exc:
+                logger.warning("Test webhook to %s failed: %s", ep.endpoint_id, exc)
+                delivery_status = WebhookDeliveryStatus.FAILED
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if latency_ms <= 0.0:
@@ -347,20 +359,11 @@ class STACHarvesterService:
         error_msg = None
         attempt_num = 1
 
-        is_mock_or_internal = (
-            dry_run or
-            ".internal" in endpoint.target_url or
-            "example.com" in endpoint.target_url or
-            "localhost" in endpoint.target_url or
-            "test" in endpoint.target_url.lower() or
-            "mock" in endpoint.target_url.lower() or
-            "hooks.slack.com/services/T" in endpoint.target_url
-        )
-
-        if is_mock_or_internal:
-            status = WebhookDeliveryStatus.DELIVERED
-            status_code = 200
-            error_msg = None
+        if dry_run or is_reserved_test_url(endpoint.target_url):
+            # Nothing is sent for a dry run or to a reserved example/test host name.
+            status = WebhookDeliveryStatus.NOT_SENT
+            status_code = None
+            error_msg = "Dry run: nothing was sent." if dry_run else "Reserved test address: nothing was sent."
         else:
             for attempt in range(1, max_retries + 1):
                 attempt_num = attempt
@@ -408,7 +411,7 @@ class STACHarvesterService:
             endpoint_id=endpoint.endpoint_id,
             channel_type=endpoint.channel_type,
             status=status,
-            status_code=status_code or (200 if status == WebhookDeliveryStatus.DELIVERED else 500),
+            status_code=status_code,  # None when no HTTP response came back (not sent, or the request failed)
             attempt_number=attempt_num,
             dispatched_at=datetime.now(timezone.utc).isoformat(),
             response_latency_ms=latency_ms,

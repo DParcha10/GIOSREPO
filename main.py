@@ -44,6 +44,10 @@ async def data_anomaly_daemon():
                     continue
                 
                 data = await integration_service.get_usgs_station(usgs_station)
+                # Only act on live gauge readings. When USGS can't be reached the service
+                # returns placeholder values, which must never trigger a mission.
+                if not str(data.get("data_source", "")).startswith("usgs_live"):
+                    continue
                 discharge = data.get("discharge_cfs")
                 
                 if discharge and discharge > 2000.0:

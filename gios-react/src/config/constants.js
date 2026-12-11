@@ -16871,7 +16871,8 @@ export const WebhookDeliveryStatus = {
   DELIVERED: 'delivered',
   RETRYING: 'retrying',
   FAILED: 'failed',
-  DEAD_LETTER: 'dead_letter'
+  DEAD_LETTER: 'dead_letter',
+  NOT_SENT: 'not_sent'
 };
 
 export const HarvesterAlertSeverity = {

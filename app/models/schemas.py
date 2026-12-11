@@ -25142,6 +25142,7 @@ class WebhookDeliveryStatus(str, Enum):
     RETRYING = "retrying"
     FAILED = "failed"
     DEAD_LETTER = "dead_letter"
+    NOT_SENT = "not_sent"  # dry run, or a reserved example/test address
 
 
 class HarvesterAlertSeverity(str, Enum):

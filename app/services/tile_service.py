@@ -31,6 +31,29 @@ from app.models.schemas import (
     generate_tile_cache_key
 )
 
+
+_CMAP_NAMES_LOWER: Dict[str, str] = {}
+
+
+def lookup_colormap(name: Any, fallback: str = "viridis"):
+    """Return a matplotlib colormap by name, ignoring case ("spectral" -> "Spectral").
+
+    matplotlib 3.9 removed ``cm.get_cmap``; code that still called it fell through to
+    its fallback, so requested colormaps were silently replaced. Use this instead.
+    """
+    registry = matplotlib.colormaps
+    name = getattr(name, "value", name)  # TileColormap and other enums
+    if isinstance(name, str) and name.strip():
+        clean = name.strip()
+        if clean in registry:
+            return registry[clean]
+        if not _CMAP_NAMES_LOWER:
+            _CMAP_NAMES_LOWER.update({key.lower(): key for key in registry})
+        match = _CMAP_NAMES_LOWER.get(clean.lower())
+        if match:
+            return registry[match]
+    return registry[fallback]
+
 logger = logging.getLogger(__name__)
 
 def apply_cumulative_cut_contrast_stretch(
@@ -5475,13 +5498,7 @@ class TileService:
                 rgba[:, :, 1] = l_bytes
                 rgba[:, :, 2] = l_bytes
                 rgba[:, :, 3] = 255
-                try:
-                    c_mapper = matplotlib.colormaps.get(cmap_clean, matplotlib.colormaps["viridis"])
-                except Exception:
-                    try:
-                        c_mapper = cm.get_cmap(cmap_clean)
-                    except Exception:
-                        c_mapper = matplotlib.colormaps["viridis"]
+                c_mapper = lookup_colormap(cmap_clean, fallback="viridis")
                 colored = c_mapper(norm)
                 rgba = (colored * 255.0).astype(np.uint8)
 
@@ -5729,13 +5746,7 @@ class TileService:
         if m_clean in ("diff_pre", "diff_post"):
             diff_raster = np.abs(ref_base - tgt_raw) if m_clean == "diff_pre" else np.abs(ref_base - tgt_aligned)
 
-            try:
-                cmap = cm.get_cmap(cmap_name)
-            except Exception:
-                try:
-                    cmap = cm.get_cmap("spectral")
-                except Exception:
-                    cmap = cm.viridis
+            cmap = lookup_colormap(cmap_name, fallback="Spectral")
 
             norm_diff = np.clip(diff_raster / 0.35, 0.0, 1.0)
             colored = cmap(norm_diff)
@@ -8301,14 +8312,7 @@ class TileService:
             img = Image.fromarray(rgba, mode="RGBA")
         else:
             norm_grid = np.clip((grid - min_v) / (max_v - min_v), 0.0, 1.0)
-            try:
-                cmap_obj = cm.get_cmap(chosen_cmap if hasattr(cm, "get_cmap") else chosen_cmap)
-            except Exception:
-                try:
-                    import matplotlib.pyplot as plt
-                    cmap_obj = plt.get_cmap(chosen_cmap)
-                except Exception:
-                    cmap_obj = cm.viridis
+            cmap_obj = lookup_colormap(chosen_cmap, fallback="viridis")
 
             colored = cmap_obj(norm_grid)
             rgba = (colored * 255.0).astype(np.uint8)
@@ -8412,14 +8416,7 @@ class TileService:
                     min_v, max_v = 0.0, 1.0
 
             norm_grid = np.clip((grid - min_v) / max(1e-6, max_v - min_v), 0.0, 1.0)
-            try:
-                cmap_obj = cm.get_cmap(chosen_cmap if hasattr(cm, "get_cmap") else chosen_cmap)
-            except Exception:
-                try:
-                    import matplotlib.pyplot as plt
-                    cmap_obj = plt.get_cmap(chosen_cmap)
-                except Exception:
-                    cmap_obj = cm.inferno
+            cmap_obj = lookup_colormap(chosen_cmap, fallback="inferno")
 
             colored = cmap_obj(norm_grid)
             rgba = (colored * 255.0).astype(np.uint8)

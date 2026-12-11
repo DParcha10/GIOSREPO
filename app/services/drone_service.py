@@ -58,7 +58,7 @@ UPLOADS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "
 ALLOWED_RASTER_DIRS = (ORTHOS_DIR, UPLOADS_DIR)
 MISSIONS_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_missions.json")
 ORTHOS_META_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_orthos_meta.json")
-ODM_TASKS_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_odm_tasks.json")
+ODM_TASKS_FILE = os.environ.get("GIOS_ODM_TASKS_FILE") or os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "drone_odm_tasks.json")
 
 os.makedirs(ORTHOS_DIR, exist_ok=True)
 os.makedirs(os.path.dirname(MISSIONS_FILE), exist_ok=True)
