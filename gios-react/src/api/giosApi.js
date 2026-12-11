@@ -7543,10 +7543,13 @@ export const getDroneProcessingNode = async () => {
  * Uploads drone photos (and an optional OpenDroneMap gcp_list.txt) and starts real processing.
  * @param {{images: File[], gcpFile?: File, projectName?: string, options?: object, onUploadProgress?: Function}} params
  */
-export const createDroneProcessingTask = async ({ images, gcpFile, projectName, options, onUploadProgress }) => {
+export const createDroneProcessingTask = async ({ images, gcpFile, checkpointNames, checkpointFile, projectName, options, onUploadProgress }) => {
   const form = new FormData();
   images.forEach((file) => form.append('images', file, file.name));
   if (gcpFile) form.append('gcp_file', gcpFile, gcpFile.name);
+  // Points named here are withheld from processing and used only to test accuracy.
+  if (checkpointNames && checkpointNames.trim()) form.append('checkpoint_names', checkpointNames.trim());
+  if (checkpointFile) form.append('checkpoint_file', checkpointFile, checkpointFile.name);
   form.append('project_name', projectName || 'Drone survey');
   if (options && Object.keys(options).length) form.append('options', JSON.stringify(options));
   const response = await giosApi.post('/api/v1/drone/photogrammetry/tasks/upload', form, {
@@ -7578,6 +7581,43 @@ export const restartDroneProcessingTask = async (taskId) => {
   const response = await giosApi.post(`/api/v1/drone/photogrammetry/tasks/${encodeURIComponent(taskId)}/restart`);
   return response.data;
 };
+
+// Checkpoint accuracy (ASPRS Positional Accuracy Standards, Edition 2)
+const droneTaskPath = (taskId) => `/api/v1/drone/photogrammetry/tasks/${encodeURIComponent(taskId)}`;
+
+/** Full accuracy report: RMSE, accuracy class, checks against the standard and per-point errors. */
+export const getDroneAccuracyReport = async (taskId) => {
+  const response = await giosApi.get(`${droneTaskPath(taskId)}/accuracy`);
+  return response.data;
+};
+
+/** Checkpoints with surveyed (and any marked) positions in WGS84, for the map. */
+export const listDroneCheckpoints = async (taskId) => {
+  const response = await giosApi.get(`${droneTaskPath(taskId)}/checkpoints`);
+  return response.data;
+};
+
+/** Surface to test (dsm or dtm), the checkpoint survey's own RMSE and optional target classes, in cm. */
+export const updateDroneAccuracySettings = async (taskId, settings) => {
+  const response = await giosApi.put(`${droneTaskPath(taskId)}/accuracy/settings`, settings);
+  return response.data;
+};
+
+/** Records where a checkpoint target appears on the orthophoto. */
+export const markDroneCheckpoint = async (taskId, name, { lat, lng }) => {
+  const response = await giosApi.put(`${droneTaskPath(taskId)}/checkpoints/${encodeURIComponent(name)}/measurement`, { lat, lng });
+  return response.data;
+};
+
+export const clearDroneCheckpointMark = async (taskId, name) => {
+  const response = await giosApi.delete(`${droneTaskPath(taskId)}/checkpoints/${encodeURIComponent(name)}/measurement`);
+  return response.data;
+};
+
+export const droneAccuracyDownloads = (taskId) => ({
+  pdf: droneProcessingUrl(`${droneTaskPath(taskId)}/accuracy/export/report.pdf`),
+  csv: droneProcessingUrl(`${droneTaskPath(taskId)}/accuracy/export/checkpoints.csv`),
+});
 
 export const listOdmTasks = async () => {
   const response = await giosApi.get('/api/v1/drone/odm-tasks');

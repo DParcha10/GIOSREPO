@@ -820,7 +820,7 @@ def get_photogrammetry_accuracy(task_id: str):
         raise _odm_http_error(exc)
 
 
-@router.get("/photogrammetry/tasks/{task_id}/accuracy/report.pdf")
+@router.get("/photogrammetry/tasks/{task_id}/accuracy/export/report.pdf")
 def download_photogrammetry_accuracy_pdf(task_id: str):
     from app.services.accuracy_service import report_pdf
     _real_task_or_404(task_id)
@@ -832,7 +832,7 @@ def download_photogrammetry_accuracy_pdf(task_id: str):
                     headers={"Content-Disposition": f'attachment; filename="{task_id}_accuracy_report.pdf"'})
 
 
-@router.get("/photogrammetry/tasks/{task_id}/accuracy/checkpoints.csv")
+@router.get("/photogrammetry/tasks/{task_id}/accuracy/export/checkpoints.csv")
 def download_photogrammetry_accuracy_csv(task_id: str):
     from app.services.accuracy_service import report_csv
     _real_task_or_404(task_id)

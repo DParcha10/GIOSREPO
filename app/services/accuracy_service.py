@@ -550,6 +550,13 @@ def compute_report(
         "product_crs": prod.to_string(),
         "work_crs": work.to_string(),
         "checkpoint_count": len(checkpoints),
+        "settings": {
+            "surface": surface,
+            "survey_rmse_h_cm": survey_rmse_h_cm,
+            "survey_rmse_v_cm": survey_rmse_v_cm,
+            "target_h_class_cm": target_h_class_cm,
+            "target_v_class_cm": target_v_class_cm,
+        },
         "horizontal": horizontal,
         "vertical": vertical,
         "rmse_3d_cm": rmse_3d,
