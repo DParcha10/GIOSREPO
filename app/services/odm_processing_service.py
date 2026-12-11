@@ -44,8 +44,10 @@ logger = logging.getLogger(__name__)
 
 _APP_DIR = os.path.dirname(os.path.dirname(__file__))
 UPLOADS_DIR = os.path.join(_APP_DIR, "data", "uploads")
-JOBS_DIR = os.path.join(UPLOADS_DIR, "odm")
-JOBS_FILE = os.path.join(_APP_DIR, "data", "odm_jobs.json")
+# GIOS_ODM_JOBS_DIR / GIOS_ODM_JOBS_FILE move them elsewhere (the browser tests use a
+# throwaway folder so they never mix with real jobs).
+JOBS_DIR = os.environ.get("GIOS_ODM_JOBS_DIR") or os.path.join(UPLOADS_DIR, "odm")
+JOBS_FILE = os.environ.get("GIOS_ODM_JOBS_FILE") or os.path.join(_APP_DIR, "data", "odm_jobs.json")
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".tif", ".tiff", ".png", ".dng"}
 TASK_ID_RE = re.compile(r"^ODM-[0-9]{8}-[0-9A-F]{8}$")

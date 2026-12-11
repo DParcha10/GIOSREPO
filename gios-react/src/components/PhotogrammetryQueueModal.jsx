@@ -46,7 +46,8 @@ export default function PhotogrammetryQueueModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAutoSimulating, setIsAutoSimulating] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [activeTab, setActiveTab] = useState('pipeline'); // 'real' | 'pipeline' | 'artifacts' | 'specs'
+  // Open on real processing; the other tabs are a simulated walkthrough of the pipeline.
+  const [activeTab, setActiveTab] = useState('real'); // 'real' | 'pipeline' | 'artifacts' | 'specs'
   const [copiedKey, setCopiedKey] = useState(null);
 
   const simulationTimerRef = useRef(null);
@@ -183,15 +184,9 @@ export default function PhotogrammetryQueueModal({
                 <h2 className="text-lg font-bold text-white tracking-wide">
                   NodeODM Photogrammetry Processing Queue
                 </h2>
-                <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40">
-                  Worker v2.5.10
-                </span>
-                <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                  GPU Accelerated
-                </span>
               </div>
               <p className="text-xs text-slate-400">
-                Asynchronous OpenSfM / OpenMVS pipeline for centimeter-resolution drone orthomosaics & DEM extraction.
+                Turn overlapping drone photos into an orthophoto, elevation models and a point cloud with OpenDroneMap.
               </p>
             </div>
           </div>
@@ -228,7 +223,7 @@ export default function PhotogrammetryQueueModal({
               }`}
             >
               <Cpu className="w-3.5 h-3.5" />
-              <span>Pipeline & Queue Progress</span>
+              <span>Pipeline & Queue Progress (demo)</span>
             </button>
             <button
               onClick={() => setActiveTab('artifacts')}
@@ -239,7 +234,7 @@ export default function PhotogrammetryQueueModal({
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>Deliverable Artifacts</span>
+              <span>Deliverable Artifacts (demo)</span>
               {taskStatus?.artifacts && (
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
               )}
@@ -253,12 +248,13 @@ export default function PhotogrammetryQueueModal({
               }`}
             >
               <Sliders className="w-3.5 h-3.5" />
-              <span>Mission Parameters</span>
+              <span>Mission Parameters (demo)</span>
             </button>
           </div>
 
-          {/* Quick status indicator */}
-          <div className="flex items-center gap-3">
+          {/* Status of the simulated walkthrough; hidden on the real processing tab,
+              where it would read as the state of the user's own job. */}
+          <div className={`flex items-center gap-3 ${activeTab === 'real' ? 'hidden' : ''}`}>
             <div className="flex items-center gap-2 font-mono text-xs">
               <span className="text-slate-400">Status:</span>
               <span 

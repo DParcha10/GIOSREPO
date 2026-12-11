@@ -449,6 +449,8 @@ class TestRoutes(_Base):
         detail = self.client.get(f"/api/v1/drone/photogrammetry/tasks/{task_id}").json()
         self.assertEqual(detail["status"], "completed", detail)
         self.assertIn("orthophoto", detail["layerUrls"])
+        # The map zooms to the survey with these: [west, south, east, north] in degrees.
+        self.assertEqual(len(detail["bounds"]), 4, detail)
 
         listing = self.client.get("/api/v1/drone/photogrammetry/tasks").json()
         self.assertEqual(listing[0]["taskId"], task_id)
