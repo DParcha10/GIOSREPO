@@ -25,13 +25,14 @@ test('the basemap switch changes the tiles', async ({ page }) => {
 test('the terrain layer asks Tiepoint for elevation tiles', async ({ page }) => {
   await page.goto('/map');
   await expect(page.locator('.leaflet-container').first()).toBeVisible();
-  const terrainTile = page.waitForRequest((req) => {
-    const u = new URL(req.url());
-    return u.host === new URL(page.url()).host && /\/tiles?\//.test(u.pathname) && /terrain|dem/i.test(u.pathname + u.search);
+  // Wait for a finished response, not the request: Leaflet cancels tiles it no longer
+  // needs while the map settles, and a cancelled request has no response.
+  const terrainTile = page.waitForResponse((res) => {
+    const u = new URL(res.url());
+    return u.host === new URL(page.url()).host && /\/tiles\/terrain\//.test(u.pathname);
   });
   await page.getByRole('button', { name: /^Terrain/ }).click();
-  const req = await terrainTile;
-  const res = await req.response();
+  const res = await terrainTile;
   // Online the tile is Copernicus DEM. Offline the server can't read it, so it either
   // refuses (503) or sends a tile stamped SIMULATED; either way it is labelled.
   expect([200, 503]).toContain(res.status());

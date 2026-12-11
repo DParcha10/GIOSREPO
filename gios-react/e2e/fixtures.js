@@ -64,6 +64,13 @@ export const test = base.extend({
     if (pageErrors.length) {
       await testInfo.attach('page-errors', { body: pageErrors.map((e) => e.stack || String(e)).join('\n\n') });
     }
+    // On CI, also print what the page showed when a test failed, so the job log alone
+    // is enough to see why (the HTML report is an artifact that has to be downloaded).
+    if (process.env.CI && testInfo.status !== testInfo.expectedStatus && !page.isClosed()) {
+      const snapshot = await page.locator('body').ariaSnapshot({ timeout: 5000 }).catch((e) => `(no snapshot: ${e.message})`);
+      console.log(`\n--- Page at failure: ${page.url()} ---\n${snapshot.slice(0, 6000)}\n--- end of page ---`);
+      if (pageErrors.length) console.log(pageErrors.map((e) => e.stack || String(e)).join('\n\n'));
+    }
   },
 });
 

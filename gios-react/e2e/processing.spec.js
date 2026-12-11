@@ -6,7 +6,11 @@ import { test, expect, snap, dronePhotos, GCP_FILE } from './fixtures.js';
 async function openProcessing(page) {
   await page.goto('/map');
   await expect(page.locator('.leaflet-container').first()).toBeVisible();
-  await page.getByRole('button', { name: 'ODM Drone Queue' }).click();
+  // Drone processing lives in the Tools drawer, which lists the map's tools by name.
+  await page.getByRole('button', { name: /^Tools/ }).click();
+  const tools = page.getByRole('dialog', { name: 'Tools' });
+  await tools.getByPlaceholder(/Search tools/).fill('drone');
+  await tools.getByRole('button', { name: 'ODM Drone Queue' }).click();
   await page.getByRole('button', { name: 'Process My Photos' }).click();
   await expect(page.getByText(/Processing node ready: ODM 3\.5\.6, 8 CPU cores/)).toBeVisible();
 }
