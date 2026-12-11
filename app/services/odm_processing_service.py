@@ -29,6 +29,7 @@ import rasterio
 
 from app.config import settings
 from app.models.schemas import NodeODMTaskOptions
+from app.services import accuracy_service as accuracy
 from app.services.nodeodm_client import (
     CANCELED,
     COMPLETED,
@@ -319,12 +320,15 @@ class OdmProcessingService:
         image_paths: Sequence[str],
         gcp_path: Optional[str] = None,
         options: Any = None,
+        checkpoint_names: Optional[Sequence[str]] = None,
+        checkpoint_path: Optional[str] = None,
     ) -> Dict[str, Any]:
         if len(image_paths) < 3:
             raise OdmJobError("Upload at least 3 overlapping photos.")
         names = [os.path.basename(p) for p in image_paths]
         if len(set(names)) != len(names):
             raise OdmJobError("Two photos have the same file name; rename them so the GCP file can refer to each one.")
+        accuracy_inputs = self._prepare_checkpoints(gcp_path, checkpoint_names, checkpoint_path)
         gcp_summary = validate_gcp_file(gcp_path, names) if gcp_path else None
         if not gcp_path and photos_have_gps(image_paths) is False:
             raise OdmJobError(NO_GEOREFERENCE_MESSAGE)
@@ -357,6 +361,8 @@ class OdmProcessingService:
             "ortho_id": None,
             "tile_url_template": f"/api/v1/drone/photogrammetry/tasks/{task_id}/tiles/{{z}}/{{x}}/{{y}}.png",
             "warnings": list(gcp_summary["warnings"]) if gcp_summary else [],
+            "accuracy_inputs": accuracy_inputs,
+            "accuracy": None,
             "error_message": None,
             "created_at": now,
             "updated_at": now,
@@ -367,6 +373,273 @@ class OdmProcessingService:
         self._submit(task_id)
         with self._lock:
             return dict(self.jobs[task_id])
+
+    # -- checkpoints -------------------------------------------------------
+    def _prepare_checkpoints(
+        self,
+        gcp_path: Optional[str],
+        checkpoint_names: Optional[Sequence[str]],
+        checkpoint_path: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Set aside independent checkpoints before anything is sent to the node.
+
+        Named points are cut out of ``gcp_list.txt`` (the original is kept as
+        ``gcp_list.original.txt``), so OpenDroneMap never sees them and they can test
+        the result honestly. A separate checkpoint file is read as is.
+        """
+        names = [n.strip() for n in (checkpoint_names or []) if n and n.strip()]
+        if not names and not checkpoint_path:
+            return None
+        try:
+            control: List[Dict[str, Any]] = []
+            control_crs = None
+            points: List[Dict[str, Any]] = []
+            cp_crs = None
+            if gcp_path:
+                original = os.path.join(os.path.dirname(gcp_path), "gcp_list.original.txt")
+                shutil.copyfile(gcp_path, original)
+                split = accuracy.split_gcp_file(original, names, gcp_path)
+                control, control_crs = split["control_points"], split["crs"]
+                points, cp_crs = split["checkpoints"], split["crs"]
+            elif names:
+                raise OdmJobError("Checkpoint names were given but no GCP file to take them from.")
+            if checkpoint_path:
+                parsed = accuracy.parse_checkpoint_file(checkpoint_path)
+                if points and parsed["crs"] != cp_crs:
+                    raise OdmJobError(
+                        "Checkpoints from the GCP file and the checkpoint file use different coordinate systems; "
+                        "put them in one."
+                    )
+                taken = {p["name"] for p in points}
+                dupes = sorted(taken & {p["name"] for p in parsed["checkpoints"]})
+                if dupes:
+                    raise OdmJobError(f"These checkpoints are listed twice: {', '.join(dupes)}.")
+                points = points + parsed["checkpoints"]
+                cp_crs = parsed["crs"]
+        except accuracy.AccuracyError as exc:
+            raise OdmJobError(str(exc), exc.status_code) from exc
+        return {
+            "checkpoint_crs": cp_crs,
+            "checkpoints": points,
+            "control_crs": control_crs,
+            "control_points": control,
+            "independence_known": True,
+            "measurements": {},
+            "surface": "dsm",
+            "survey_rmse_h_cm": None,
+            "survey_rmse_v_cm": None,
+            "target_h_class_cm": None,
+            "target_v_class_cm": None,
+        }
+
+    def _dependent_names(self, inputs: Dict[str, Any]) -> List[str]:
+        control = inputs.get("control_points") or []
+        if not control:
+            return []
+        cps = inputs["checkpoints"]
+        if inputs.get("control_crs") and inputs["control_crs"] != inputs["checkpoint_crs"]:
+            tr = accuracy._transformer(accuracy.parse_crs(inputs["checkpoint_crs"]),
+                                       accuracy.parse_crs(inputs["control_crs"]))
+            cps = [dict(p, x=tr.transform(p["x"], p["y"])[0], y=tr.transform(p["x"], p["y"])[1]) for p in cps]
+        return accuracy.find_dependent_checkpoints(cps, control)
+
+    def _product_paths(self, task_id: str, surface: str):
+        out = os.path.join(self.job_dir(task_id), "outputs")
+        ortho = os.path.join(out, ASSET_FILES["orthophoto"])
+        dem = os.path.join(out, ASSET_FILES.get(surface, "dsm.tif"))
+        if not os.path.isfile(dem):
+            dem = os.path.join(out, ASSET_FILES["dsm"])
+        return (ortho if os.path.isfile(ortho) else None), (dem if os.path.isfile(dem) else None)
+
+    def accuracy_report(self, task_id: str) -> Dict[str, Any]:
+        rec = self._rec(task_id)
+        inputs = rec.get("accuracy_inputs")
+        if not inputs or not inputs.get("checkpoints"):
+            raise OdmJobError(
+                "This survey has no checkpoints. Mark some GCPs as checkpoints when uploading, or add a checkpoint list.",
+                status_code=404,
+            )
+        if not rec.get("imported"):
+            raise OdmJobError("The accuracy report is ready once processing has finished.", status_code=409)
+        surface = inputs.get("surface") or "dsm"
+        ortho, dem = self._product_paths(task_id, surface)
+        if dem and os.path.basename(dem) != ASSET_FILES[surface]:
+            surface = "dsm"  # no DTM was produced
+        try:
+            return accuracy.compute_report(
+                inputs["checkpoints"], inputs["checkpoint_crs"],
+                measurements=inputs.get("measurements") or {},
+                ortho_path=ortho, dem_path=dem, surface=surface,
+                survey_rmse_h_cm=inputs.get("survey_rmse_h_cm"),
+                survey_rmse_v_cm=inputs.get("survey_rmse_v_cm"),
+                target_h_class_cm=inputs.get("target_h_class_cm"),
+                target_v_class_cm=inputs.get("target_v_class_cm"),
+                dependent_names=self._dependent_names(inputs),
+                independence_known=bool(inputs.get("independence_known")),
+                task_id=task_id, project_name=rec.get("project_name"),
+            )
+        except accuracy.AccuracyError as exc:
+            raise OdmJobError(str(exc), exc.status_code) from exc
+
+    @staticmethod
+    def _accuracy_summary(report: Dict[str, Any]) -> Dict[str, Any]:
+        h, v = report["horizontal"], report["vertical"]
+        return {
+            "checkpoint_count": report["checkpoint_count"],
+            "horizontal_tested": h.get("count", 0),
+            "rmse_h_cm": h.get("rmse_h_cm"),
+            "horizontal_class_cm": h.get("accuracy_class_cm"),
+            "vertical_tested": v.get("count", 0),
+            "rmse_v_cm": v.get("rmse_v_cm"),
+            "vertical_class_cm": v.get("accuracy_class_cm"),
+            "vertical_surface": v.get("surface"),
+            "rmse_3d_cm": report.get("rmse_3d_cm"),
+            "meets_checkpoint_minimum": report["checks"][0]["passed"],
+            "updated_at": report["generated_at"],
+        }
+
+    def _refresh_accuracy(self, task_id: str) -> Optional[Dict[str, Any]]:
+        try:
+            report = self.accuracy_report(task_id)
+        except OdmJobError:
+            return None
+        with self._lock:
+            self.jobs[task_id]["accuracy"] = self._accuracy_summary(report)
+            self._save()
+        return report
+
+    def set_checkpoints(self, task_id: str, crs: str, points: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Add or replace checkpoints after upload. Points that match a GCP used as
+        control are reported and left out of the statistics."""
+        rec = self._rec(task_id)
+        try:
+            accuracy.parse_crs(crs)
+        except accuracy.AccuracyError as exc:
+            raise OdmJobError(str(exc)) from exc
+        clean, seen = [], set()
+        for p in points:
+            name = str(p.get("name", "")).strip()
+            if not name:
+                raise OdmJobError("Every checkpoint needs a name.")
+            if name in seen:
+                raise OdmJobError(f"Checkpoint {name} is listed twice.")
+            seen.add(name)
+            try:
+                clean.append({"name": name, "x": float(p["x"]), "y": float(p["y"]), "z": float(p["z"])})
+            except (KeyError, TypeError, ValueError) as exc:
+                raise OdmJobError(f"Checkpoint {name} needs numeric x, y and z.") from exc
+        if not clean:
+            raise OdmJobError("Give at least one checkpoint.")
+        with self._lock:
+            inputs = rec.get("accuracy_inputs") or {}
+            control, control_crs, known = inputs.get("control_points"), inputs.get("control_crs"), False
+            if control is None:
+                control, control_crs, known = self._control_from_gcp_file(rec)
+            else:
+                known = True
+            old_meas = inputs.get("measurements") or {}
+            inputs.update(
+                checkpoint_crs=crs.strip(), checkpoints=clean, control_points=control, control_crs=control_crs,
+                independence_known=known, measurements={k: v for k, v in old_meas.items() if k in seen},
+            )
+            for k in ("surface", "survey_rmse_h_cm", "survey_rmse_v_cm", "target_h_class_cm", "target_v_class_cm"):
+                inputs.setdefault(k, "dsm" if k == "surface" else None)
+            rec["accuracy_inputs"] = inputs
+            rec["updated_at"] = _now()
+            self._save()
+        self._refresh_accuracy(task_id)
+        return dict(self.jobs[task_id])
+
+    def _control_from_gcp_file(self, rec: Dict[str, Any]):
+        path = rec.get("gcp_path")
+        if not path:
+            return [], None, True  # georeferenced from photo GPS alone: no control points at all
+        if not os.path.isfile(path):
+            return [], None, False
+        try:
+            scratch = path + ".scratch"
+            split = accuracy.split_gcp_file(path, [], scratch)
+            os.remove(scratch)
+            return split["control_points"], split["crs"], True
+        except (accuracy.AccuracyError, OSError):
+            return [], None, False
+
+    def update_accuracy_settings(self, task_id: str, **values: Any) -> Dict[str, Any]:
+        rec = self._rec(task_id)
+        inputs = rec.get("accuracy_inputs")
+        if not inputs:
+            raise OdmJobError("Add checkpoints first.", status_code=404)
+        with self._lock:
+            for key, val in values.items():
+                if key == "surface":
+                    if val not in ("dsm", "dtm"):
+                        raise OdmJobError("The surface must be dsm or dtm.")
+                    inputs[key] = val
+                elif key in ("survey_rmse_h_cm", "survey_rmse_v_cm", "target_h_class_cm", "target_v_class_cm"):
+                    if val is not None and (not isinstance(val, (int, float)) or val < 0 or (val == 0 and key.startswith("target"))):
+                        raise OdmJobError(f"{key} must be a positive number of centimetres.")
+                    inputs[key] = None if val is None else float(val)
+            rec["updated_at"] = _now()
+            self._save()
+        self._refresh_accuracy(task_id)
+        return dict(self.jobs[task_id])
+
+    def set_measurement(self, task_id: str, name: str, x: Optional[float] = None, y: Optional[float] = None,
+                        lat: Optional[float] = None, lng: Optional[float] = None) -> Dict[str, Any]:
+        """Record where a checkpoint target was seen on the orthophoto. Give x/y in the
+        orthophoto's CRS, or lat/lng (WGS84)."""
+        rec = self._rec(task_id)
+        inputs = rec.get("accuracy_inputs") or {}
+        if name not in {p["name"] for p in inputs.get("checkpoints") or []}:
+            raise OdmJobError(f"There is no checkpoint named {name}.", status_code=404)
+        if not rec.get("imported"):
+            raise OdmJobError("Mark checkpoints once processing has finished.", status_code=409)
+        ortho, _ = self._product_paths(task_id, "dsm")
+        if not ortho:
+            raise OdmJobError("This survey has no orthophoto to measure on.", status_code=409)
+        crs = accuracy.raster_crs(ortho)
+        if x is None or y is None:
+            if lat is None or lng is None:
+                raise OdmJobError("Give x and y in the orthophoto's coordinate system, or lat and lng.")
+            x, y = accuracy._transformer("EPSG:4326", crs.to_wkt()).transform(float(lng), float(lat))
+        with rasterio.open(ortho) as src:
+            b = src.bounds
+        if not (b.left <= x <= b.right and b.bottom <= y <= b.top):
+            raise OdmJobError("That position is outside the orthophoto.")
+        with self._lock:
+            inputs.setdefault("measurements", {})[name] = {"x": float(x), "y": float(y), "measured_at": _now()}
+            rec["updated_at"] = _now()
+            self._save()
+        self._refresh_accuracy(task_id)
+        return dict(self.jobs[task_id])
+
+    def clear_measurement(self, task_id: str, name: str) -> Dict[str, Any]:
+        rec = self._rec(task_id)
+        with self._lock:
+            (rec.get("accuracy_inputs") or {}).get("measurements", {}).pop(name, None)
+            self._save()
+        self._refresh_accuracy(task_id)
+        return dict(self.jobs[task_id])
+
+    def checkpoint_targets(self, task_id: str) -> List[Dict[str, Any]]:
+        """Checkpoints with their surveyed spot in WGS84, so the map can zoom to each."""
+        rec = self._rec(task_id)
+        inputs = rec.get("accuracy_inputs") or {}
+        pts = inputs.get("checkpoints") or []
+        if not pts:
+            return []
+        tr = accuracy._transformer(accuracy.parse_crs(inputs["checkpoint_crs"]), "EPSG:4326")
+        meas = inputs.get("measurements") or {}
+        ortho, _ = self._product_paths(task_id, "dsm") if rec.get("imported") else (None, None)
+        back = accuracy._transformer(accuracy.raster_crs(ortho).to_wkt(), "EPSG:4326") if ortho else None
+        out = []
+        for p in pts:
+            lng, lat = tr.transform(p["x"], p["y"])
+            m = meas.get(p["name"])
+            mlng, mlat = back.transform(m["x"], m["y"]) if (m and back) else (None, None)
+            out.append({"name": p["name"], "lat": lat, "lng": lng, "z": p["z"],
+                        "measured": None if m is None else {"lat": mlat, "lng": mlng}})
+        return out
 
     # -- submission --------------------------------------------------------
     def _submit(self, task_id: str) -> bool:
@@ -619,6 +892,8 @@ class OdmProcessingService:
                     updated_at=_now(),
                 )
                 self._save()
+            if rec.get("accuracy_inputs"):
+                self._refresh_accuracy(task_id)
         except Exception as exc:
             logger.exception("Importing ODM outputs for %s failed", task_id)
             with self._lock:

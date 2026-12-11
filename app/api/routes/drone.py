@@ -8,6 +8,7 @@ import uuid
 from typing import Optional, Dict, Any, List, Union
 from datetime import datetime, timezone
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
 from app.services.drone_service import UPLOADS_DIR, drone_service
 
 MAX_UPLOAD_BYTES = int(os.environ.get("TIEPOINT_MAX_UPLOAD_MB", "500")) * 1024 * 1024
@@ -663,6 +664,14 @@ def create_real_photogrammetry_task(
     gcp_file: Optional[UploadFile] = File(None, description="Optional OpenDroneMap gcp_list.txt."),
     project_name: str = Form("Drone survey"),
     options: Optional[str] = Form(None, description="Optional JSON object of NodeODMTaskOptions fields."),
+    checkpoint_names: Optional[str] = Form(
+        None,
+        description="Comma-separated GCP names to hold back as independent checkpoints. They are removed "
+                    "from the GCP file sent to OpenDroneMap and used only to test accuracy.",
+    ),
+    checkpoint_file: Optional[UploadFile] = File(
+        None, description="Optional checkpoint list: a coordinate system line, then 'name x y z' per line.",
+    ),
 ):
     """Run real OpenDroneMap processing on uploaded photos through the configured NodeODM node."""
     if not odm_processing_service.configured:
@@ -704,9 +713,15 @@ def create_real_photogrammetry_task(
         if gcp_file is not None and (gcp_file.filename or ""):
             gcp_path = os.path.join(job_dir, "gcp_list.txt")
             _save_upload(gcp_file, gcp_path)
+        cp_path = None
+        if checkpoint_file is not None and (checkpoint_file.filename or ""):
+            cp_path = os.path.join(job_dir, "checkpoints.txt")
+            _save_upload(checkpoint_file, cp_path)
+        names = [n.strip() for n in re.split(r"[,\n]", checkpoint_names or "") if n.strip()]
         record = odm_processing_service.create_job(
             task_id=task_id, project_name=project_name.strip()[:200] or "Drone survey",
             image_paths=image_paths, gcp_path=gcp_path, options=opts,
+            checkpoint_names=names, checkpoint_path=cp_path,
         )
     except OdmJobError as exc:
         shutil.rmtree(job_dir, ignore_errors=True)
@@ -755,6 +770,134 @@ def _real_task_tile(task_id: str, metric: str, z: int, x: int, y: int, colormap:
         headers={"Cache-Control": "public, max-age=3600" if png else "no-cache",
                  "X-Tiepoint-Source": f"nodeodm:{task_id}:{metric}" if png else "none"},
     )
+
+
+# -- Checkpoint accuracy (ASPRS Positional Accuracy Standards, Edition 2) -------
+
+class CheckpointPoint(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    x: float
+    y: float
+    z: float
+
+
+class CheckpointListRequest(BaseModel):
+    crs: str = Field(..., description="Coordinate system of the points, e.g. EPSG:32611 or 'WGS84 UTM 11N'.")
+    points: List[CheckpointPoint] = Field(..., min_length=1, max_length=5000)
+
+
+class CheckpointMeasurementRequest(BaseModel):
+    """Where the checkpoint target appears on the orthophoto: x/y in the orthophoto's CRS, or lat/lng."""
+    x: Optional[float] = None
+    y: Optional[float] = None
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lng: Optional[float] = Field(default=None, ge=-180, le=180)
+
+
+class AccuracySettingsRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    surface: Optional[str] = Field(default=None, description="Elevation model to test: dsm or dtm.")
+    survey_rmse_h_cm: Optional[float] = Field(default=None, ge=0, alias="surveyRmseHCm",
+                                              description="Surveyor's reported horizontal RMSE of the checkpoints (RMSEH2).")
+    survey_rmse_v_cm: Optional[float] = Field(default=None, ge=0, alias="surveyRmseVCm",
+                                              description="Surveyor's reported vertical RMSE of the checkpoints (RMSEV2).")
+    target_h_class_cm: Optional[float] = Field(default=None, gt=0, alias="targetHClassCm")
+    target_v_class_cm: Optional[float] = Field(default=None, gt=0, alias="targetVClassCm")
+
+
+def _real_task_or_404(task_id: str) -> None:
+    if not _is_real_task(task_id):
+        raise HTTPException(status_code=404, detail="Accuracy reports are available for real processing runs only.")
+
+
+@router.get("/photogrammetry/tasks/{task_id}/accuracy")
+def get_photogrammetry_accuracy(task_id: str):
+    """Checkpoint accuracy report: RMSE, ASPRS Edition 2 accuracy class and per-point errors."""
+    _real_task_or_404(task_id)
+    try:
+        return odm_processing_service.accuracy_report(task_id)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+
+
+@router.get("/photogrammetry/tasks/{task_id}/accuracy/report.pdf")
+def download_photogrammetry_accuracy_pdf(task_id: str):
+    from app.services.accuracy_service import report_pdf
+    _real_task_or_404(task_id)
+    try:
+        report = odm_processing_service.accuracy_report(task_id)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+    return Response(content=report_pdf(report), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{task_id}_accuracy_report.pdf"'})
+
+
+@router.get("/photogrammetry/tasks/{task_id}/accuracy/checkpoints.csv")
+def download_photogrammetry_accuracy_csv(task_id: str):
+    from app.services.accuracy_service import report_csv
+    _real_task_or_404(task_id)
+    try:
+        report = odm_processing_service.accuracy_report(task_id)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+    return Response(content=report_csv(report), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{task_id}_checkpoints.csv"'})
+
+
+@router.get("/photogrammetry/tasks/{task_id}/checkpoints")
+def list_photogrammetry_checkpoints(task_id: str):
+    """Checkpoints with their surveyed position (and any marked position) in WGS84, for the map."""
+    _real_task_or_404(task_id)
+    try:
+        return odm_processing_service.checkpoint_targets(task_id)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+
+
+@router.put("/photogrammetry/tasks/{task_id}/checkpoints", response_model=DronePhotogrammetryTaskStatusResponse)
+def put_photogrammetry_checkpoints(task_id: str, req: CheckpointListRequest):
+    """Add or replace the checkpoint list after upload."""
+    _real_task_or_404(task_id)
+    try:
+        rec = odm_processing_service.set_checkpoints(task_id, req.crs, [p.model_dump() for p in req.points])
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+    return DronePhotogrammetryTaskStatusResponse.model_validate(rec)
+
+
+@router.put("/photogrammetry/tasks/{task_id}/accuracy/settings", response_model=DronePhotogrammetryTaskStatusResponse)
+def put_photogrammetry_accuracy_settings(task_id: str, req: AccuracySettingsRequest):
+    """Set the surface to test, the checkpoint survey accuracy and optional target classes."""
+    _real_task_or_404(task_id)
+    values = req.model_dump(exclude_unset=True)
+    try:
+        rec = odm_processing_service.update_accuracy_settings(task_id, **values)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+    return DronePhotogrammetryTaskStatusResponse.model_validate(rec)
+
+
+@router.put("/photogrammetry/tasks/{task_id}/checkpoints/{name}/measurement",
+            response_model=DronePhotogrammetryTaskStatusResponse)
+def put_photogrammetry_checkpoint_measurement(task_id: str, name: str, req: CheckpointMeasurementRequest):
+    """Record where a checkpoint target was seen on the orthophoto (for horizontal accuracy)."""
+    _real_task_or_404(task_id)
+    try:
+        rec = odm_processing_service.set_measurement(task_id, name, x=req.x, y=req.y, lat=req.lat, lng=req.lng)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+    return DronePhotogrammetryTaskStatusResponse.model_validate(rec)
+
+
+@router.delete("/photogrammetry/tasks/{task_id}/checkpoints/{name}/measurement",
+               response_model=DronePhotogrammetryTaskStatusResponse)
+def delete_photogrammetry_checkpoint_measurement(task_id: str, name: str):
+    _real_task_or_404(task_id)
+    try:
+        rec = odm_processing_service.clear_measurement(task_id, name)
+    except OdmJobError as exc:
+        raise _odm_http_error(exc)
+    return DronePhotogrammetryTaskStatusResponse.model_validate(rec)
 
 
 @router.get("/photogrammetry/tasks", response_model=List[DronePhotogrammetryTaskStatusResponse])
