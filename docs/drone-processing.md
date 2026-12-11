@@ -107,6 +107,42 @@ NodeODM deletes finished tasks after 48 hours by default
 finishing, as long as the backend itself is running. A host that sleeps when idle,
 like Render's free plan, imports them the next time the site is opened.
 
+## Accuracy reports (checkpoints)
+
+Tiepoint tests a finished survey against independent checkpoints and reports it the way
+the ASPRS Positional Accuracy Standards for Digital Geospatial Data, Edition 2 (2023,
+Version 2.0 2024) ask for:
+
+- **Checkpoints at upload.** Name points in the GCP file to hold back (they are removed from
+  the `gcp_list.txt` sent to OpenDroneMap, which needs at least 3 control points left), or
+  upload a separate checkpoint file: first line the CRS (`EPSG:32614` or `WGS84 UTM 14N`),
+  then `name x y z` per line. Checkpoints can also be added after processing
+  (`PUT /photogrammetry/tasks/{id}/checkpoints`), but then Tiepoint can't confirm they were
+  not used as control and says so.
+- **Vertical accuracy** is read automatically: each checkpoint's height is compared with the
+  DSM (or DTM, if chosen) by bilinear sampling. RMSEV, the accuracy class and the reported
+  statement follow section 7.16.1.
+- **Horizontal accuracy** needs the checkpoint targets found on the orthophoto. On the
+  processing page, pick **Mark** on a checkpoint and click the target centre on the map.
+- **Survey accuracy.** Enter the surveyor's RMSE for the checkpoints. It is combined into
+  RMSEH and RMSEV (RMSEH = sqrt(RMSEH1² + RMSEH2²)) and checked against the rule that
+  checkpoints be at least twice as accurate as the product (section 7.13).
+- **Checks and warnings:** fewer than 30 checkpoints (section 7.14; the statement then uses
+  the standard's reduced-count wording), checkpoints that were also control, a constant
+  vertical offset (often an ellipsoid versus orthometric height mix-up), and errors over
+  three times the RMSE.
+- **Downloads:** a PDF report and a per-point CSV
+  (`/photogrammetry/tasks/{id}/accuracy/export/report.pdf` and `.../checkpoints.csv`).
+  The JSON report is at `/photogrammetry/tasks/{id}/accuracy`.
+
+Errors are product minus survey. Accuracy classes are reported as the smallest listed
+"#-cm" class the RMSE meets, or against a target class you set.
+
+## Cloud Optimized GeoTIFFs
+
+The orthophoto, DSM and DTM downloads are checked with rio-cogeo when a run is imported
+and rewritten with GDAL's COG driver if OpenDroneMap did not lay them out as COGs.
+
 ## Tested
 
 End to end against `opendronemap/nodeodm` (ODM 3.6.2, 4 cores, 16 GB):

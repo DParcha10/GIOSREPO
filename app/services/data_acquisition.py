@@ -243,6 +243,7 @@ class DataAcquisitionService:
                     target_bands.append("qa_pixel")
         # Ensure STAC items are signed with SAS tokens
         stac_items_to_load = []
+        catalog_error = None
         for it in items:
             if hasattr(it, "assets"):
                 try:
@@ -272,6 +273,7 @@ class DataAcquisitionService:
                         pc.sign_inplace(stac_item)
                         stac_items_to_load.append(stac_item)
                 except Exception as fetch_err:
+                    catalog_error = fetch_err
                     logger.warning("Could not fetch STAC item by ID %s: %s", it, fetch_err)
 
         # Normalize bbox to standard (min_lon, min_lat, max_lon, max_lat)
@@ -380,7 +382,9 @@ class DataAcquisitionService:
         # If odc-stac could not fetch remote raster bytes, the generated cube is used only
         # when that is allowed; otherwise the request fails with a clear error.
         if ds is None or len(ds.data_vars) == 0:
-            if not stac_items_to_load:
+            if not stac_items_to_load and catalog_error is not None:
+                problem = f"the scene catalog could not be reached ({type(catalog_error).__name__})"
+            elif not stac_items_to_load:
                 problem = "no scene was given, or the scene could not be found in the catalog"
             else:
                 problem = "the scene's image files could not be read"

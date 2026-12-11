@@ -847,6 +847,17 @@ class OdmProcessingService:
                     raise OdmJobError(
                         "The orthophoto has no coordinate system: the photos had no GPS tags and no GCP file was given."
                     )
+            # Downloads are offered as Cloud Optimized GeoTIFFs, so check each one and
+            # rewrite any that OpenDroneMap did not lay out as a COG.
+            from app.utils.cog import ensure_cog
+            cog_warnings = []
+            for key in ("orthophoto", "dsm", "dtm"):
+                if key in files:
+                    try:
+                        ensure_cog(files[key])
+                    except Exception as cog_err:  # the raster still works for tiles and accuracy
+                        logger.warning("Could not make %s a valid COG for task %s: %s", key, task_id, cog_err)
+                        cog_warnings.append(f"The {key.upper()} download is a plain GeoTIFF, not cloud-optimized.")
 
             register = self._register
             if register is None:
@@ -889,6 +900,7 @@ class OdmProcessingService:
                     crs=meta.get("crs"), bounds=meta.get("bounds"),
                     reconstructed_points=points, artifacts=artifacts, layer_urls=layers,
                     dem_ranges=dem_ranges, files={k: os.path.basename(v) for k, v in files.items()},
+                    warnings=list(rec.get("warnings", [])) + cog_warnings,
                     updated_at=_now(),
                 )
                 self._save()

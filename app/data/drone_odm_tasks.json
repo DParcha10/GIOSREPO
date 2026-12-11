@@ -15,9 +15,9 @@
     "artifacts": null,
     "tile_url_template": "/api/v1/tiles/drone/odm/ODM_TEST_20261001_999/{z}/{x}/{y}.png",
     "error_message": null,
-    "dispatched_at": "2026-12-11T10:34:13.946462+00:00",
-    "created_at": "2026-12-11T10:34:13.946462+00:00",
-    "updated_at": "2026-12-11T10:34:13.955703+00:00",
+    "dispatched_at": "2026-12-11T10:45:41.383705+00:00",
+    "created_at": "2026-12-11T10:45:41.383705+00:00",
+    "updated_at": "2026-12-11T10:45:41.401338+00:00",
     "gsd_target_cm": 1.5,
     "camera_model": "DJI-ZENMUSE-P1-35MM",
     "feature_quality": "high",
@@ -662,7 +662,7 @@
     },
     "tile_url_template": "/api/v1/tiles/drone/photogrammetry/ODM-INTEGRATION-001/{z}/{x}/{y}.png",
     "error_message": null,
-    "created_at": "2026-12-11T10:34:13.704972+00:00",
-    "updated_at": "2026-12-11T10:34:13.730481+00:00"
+    "created_at": "2026-12-11T10:45:41.056183+00:00",
+    "updated_at": "2026-12-11T10:45:41.090434+00:00"
   }
 }
