@@ -71,7 +71,8 @@ jobs:
 
   e2e:
     name: Browser tests
-    runs-on: ubuntu-latest
+    # Playwright 1.57 has no Chromium build for Ubuntu 26.04 yet, so pin the runner.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
