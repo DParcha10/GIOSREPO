@@ -34,6 +34,8 @@ except Exception:
 
 logger = logging.getLogger(__name__)
 
+from app.core.provenance import DataUnavailableError, mark_simulated, synthetic_allowed, synthetic_fallback
+
 class DataAcquisitionService:
     BAND_MAP = {
         "sentinel-2-l2a": {
@@ -148,10 +150,16 @@ class DataAcquisitionService:
                 cache_manager.set("stac_search", cache_key, results, ttl=1800)
                 return results
 
+            # An honest empty answer: no scene matches. Made-up scenes only in demo mode.
+            if not synthetic_allowed():
+                return []
+            search_problem = "the catalog returned no scenes for this area, dates and cloud limit"
         except Exception as e:
-            logger.warning("Planetary Computer STAC search exception (using resilient fallback): %s", e)
+            logger.warning("Planetary Computer STAC search failed: %s", e)
+            search_problem = f"the scene catalog could not be reached ({type(e).__name__})"
 
-        # Graceful fallback scenes if external network is unavailable or restricted
+        # Made-up scene IDs, only when generated data is allowed (demos, offline work).
+        synthetic_fallback(f"{target_collection} scene search", search_problem)
         if "landsat" in target_collection.lower():
             prefix = "LC09_L2SP"
         elif "sar" in target_collection.lower() or "sentinel-1" in target_collection.lower():
@@ -369,8 +377,14 @@ class DataAcquisitionService:
                 logger.warning("odc.stac.load encountered network/asset error: %s", odc_err)
                 ds = None
 
-        # If odc-stac could not fetch remote raster bytes, build deterministic calibrated synthetic cube
+        # If odc-stac could not fetch remote raster bytes, the generated cube is used only
+        # when that is allowed; otherwise the request fails with a clear error.
         if ds is None or len(ds.data_vars) == 0:
+            if not stac_items_to_load:
+                problem = "no scene was given, or the scene could not be found in the catalog"
+            else:
+                problem = "the scene's image files could not be read"
+            synthetic_fallback(f"{col_key} imagery", problem)
             ds = self._create_synthetic_data_cube(
                 bands=target_bands,
                 bbox=bbox or (-121.2, 36.95, -120.95, 37.15),
@@ -884,6 +898,7 @@ class DataAcquisitionService:
         - Covariance-preserving quality mosaics (greenest-pixel argmax NDVI, clearest-pixel min cloud)
         - Comprehensive composite metadata calculation
         """
+        mark_simulated("multi-date image stack", "This feature generates example data; it does not read real imagery yet.")
         import uuid
         from datetime import datetime, timezone
         from app.models.schemas import (
@@ -1127,6 +1142,7 @@ class DataAcquisitionService:
         - Specular flood/water classification using calibrated decibel thresholding
         - Statistical metrics summary and conservation verification
         """
+        mark_simulated("Sentinel-1 radar backscatter", "This feature generates example data; it does not read real imagery yet.")
         import scipy.ndimage as ndi
         from app.models.schemas import (
             parse_bbox,
@@ -1375,6 +1391,7 @@ class DataAcquisitionService:
         Returns:
             (ref_dataset, target_dataset, metadata_dict)
         """
+        mark_simulated("scene co-registration pair", "This feature generates example data; it does not read real imagery yet.")
         import gc
         from app.models.schemas import (
             parse_bbox,
@@ -1565,6 +1582,7 @@ class DataAcquisitionService:
             
         Returns tuple (xarray.Dataset, metadata_dict).
         """
+        mark_simulated("water quality imagery", "This feature generates example data; it does not read real imagery yet.")
         scene_key = scene_id.upper().strip()
         matched_scene = None
         for key, sc in AQUATIC_BENCHMARK_SCENES.items():
@@ -1795,6 +1813,7 @@ class DataAcquisitionService:
 
         Returns tuple of (xarray.Dataset, metadata_dict).
         """
+        mark_simulated("terrain-corrected reflectance", "This feature generates example data; it does not read real imagery yet.")
         from app.models.schemas import TOPOGRAPHIC_BENCHMARK_SCENES
         from app.services.preprocessing import preprocessing_service
 
@@ -2075,6 +2094,7 @@ class DataAcquisitionService:
             - Landsat OLI and Sentinel-2 MSI band aliasing
             - Angular geometry ephemeris (solar zenith/azimuth, view zenith/azimuth, relative azimuth)
         """
+        mark_simulated("Harmonized Landsat Sentinel-2 reflectance", "This feature generates example data; it does not read real imagery yet.")
         from app.models.schemas import (
             calculate_rossthick_volumetric_kernel,
             calculate_lisparse_geometric_kernel,
@@ -2381,6 +2401,7 @@ class DataAcquisitionService:
         **kwargs
     ) -> Tuple[xr.Dataset, Dict[str, Any]]:
         """Loads memory-conscious multi-spectral & thermal infrared data cube for LST inversion."""
+        mark_simulated("thermal land surface temperature", "This feature generates example data; it does not read real imagery yet.")
         s_clean = getattr(sensor, "value", str(sensor)).lower().strip()
         col_clean = str(collection or "landsat-c2-l2").lower().strip()
         scene_clean = str(scene_id or "LC09_L2SP_039037_20260715_02_T1").strip()
@@ -2640,8 +2661,9 @@ class DataAcquisitionService:
                 if "data" in dem_ds:
                     data_vars["elevation"] = dem_ds["data"]
             except Exception as e:
-                logger.warning("DEM acquisition failed, using topographic synthesis: %s", e)
+                logger.warning("DEM acquisition failed: %s", e)
             if "elevation" not in data_vars:
+                synthetic_fallback("Copernicus DEM elevation", "the elevation tiles for this area could not be read")
                 r = np.sqrt(((xx - min_lon) / max(max_lon - min_lon, 1e-5) - 0.5)**2 + ((yy - min_lat) / max(max_lat - min_lat, 1e-5) - 0.5)**2)
                 elev = np.clip(120.0 + 350.0 * np.exp(-4.0 * r) + 40.0 * np.sin(xx * 200.0) * np.cos(yy * 200.0), 10.0, 2500.0).astype(np.float32)
                 data_vars["elevation"] = (("y", "x"), elev)
@@ -2653,9 +2675,12 @@ class DataAcquisitionService:
                     data_vars["lst_celsius"] = thm_ds["kinetic_lst_c"]
                 elif "lst_celsius" in thm_ds:
                     data_vars["lst_celsius"] = thm_ds["lst_celsius"]
+            except DataUnavailableError:
+                raise
             except Exception as e:
-                logger.warning("Thermal acquisition failed, using calibrated thermal synthesis: %s", e)
+                logger.warning("Thermal acquisition failed: %s", e)
             if "lst_celsius" not in data_vars:
+                synthetic_fallback("thermal land surface temperature", "the thermal scene could not be read")
                 r2 = ((xx - min_lon) / max(max_lon - min_lon, 1e-5) - 0.5)**2 + ((yy - min_lat) / max(max_lat - min_lat, 1e-5) - 0.5)**2
                 lst_c = np.clip(24.5 + 12.0 * np.exp(-12.0 * r2) + 2.5 * np.sin(xx * 150.0), 10.0, 55.0).astype(np.float32)
                 data_vars["lst_celsius"] = (("y", "x"), lst_c)
@@ -2665,9 +2690,12 @@ class DataAcquisitionService:
                 sar_ds, sar_meta, _ = self.load_sar_rtc_cube(bbox=bbox_norm, scene_id=item_id, target_resolution_m=res_m)
                 for var_name in sar_ds.data_vars:
                     data_vars[var_name] = sar_ds[var_name]
+            except DataUnavailableError:
+                raise
             except Exception as e:
-                logger.warning("SAR acquisition failed, using calibrated SAR synthesis: %s", e)
+                logger.warning("SAR acquisition failed: %s", e)
             if not data_vars:
+                synthetic_fallback("Sentinel-1 radar backscatter", "the radar scene could not be read")
                 vv = np.clip(-12.0 + 4.0 * np.sin(xx * 100.0) * np.cos(yy * 100.0), -28.0, 2.0).astype(np.float32)
                 vh = np.clip(vv - 6.5 + 2.0 * np.sin(yy * 80.0), -32.0, -2.0).astype(np.float32)
                 ratio = np.clip(vh - vv, -15.0, 0.0).astype(np.float32)
@@ -2676,19 +2704,33 @@ class DataAcquisitionService:
                 data_vars["ratio"] = (("y", "x"), ratio)
 
         elif lay_str == "insar_velocity":
+            mark_simulated("InSAR ground velocity export", "Tiepoint has no InSAR processing yet; this layer is a generated example.")
             r = np.sqrt(((xx - min_lon) / max(max_lon - min_lon, 1e-5) - 0.4)**2 + ((yy - min_lat) / max(max_lat - min_lat, 1e-5) - 0.6)**2)
             vel = np.clip(-18.5 * np.exp(-16.0 * r) + 1.2 * np.cos(xx * 120.0), -35.0, 15.0).astype(np.float32)
             data_vars["velocity_mm_yr"] = (("y", "x"), vel)
 
         elif lay_str == "hazard_contour":
+            mark_simulated("hazard contour export", "This layer is a generated example, not a hazard model run.")
             r_hazard = np.sqrt(((xx - min_lon) / max(max_lon - min_lon, 1e-5) - 0.5)**2 + ((yy - min_lat) / max(max_lat - min_lat, 1e-5) - 0.5)**2)
             hazard = np.clip(0.95 * np.exp(-10.0 * r_hazard) + 0.1 * np.sin(yy * 90.0), 0.0, 1.0).astype(np.float32)
             data_vars["hazard_score"] = (("y", "x"), hazard)
 
         elif lay_str == "spectral_index":
-            r_veg = np.sqrt(((xx - min_lon) / max(max_lon - min_lon, 1e-5) - 0.3)**2 + ((yy - min_lat) / max(max_lat - min_lat, 1e-5) - 0.7)**2)
-            ndvi = np.clip(0.20 + 0.60 * np.exp(-6.0 * r_veg) + 0.05 * np.sin(xx * 100.0), -0.2, 0.95).astype(np.float32)
-            data_vars["ndvi"] = (("y", "x"), ndvi)
+            # NDVI from the scene's real red and near-infrared bands.
+            red_nir = ["B04", "B08"] if "sentinel" in col_str else ["red", "nir08"]
+            opt_ds = self.load_data_cube(
+                items=[item_id] if item_id else [],
+                bands=red_nir,
+                bbox=bbox_norm,
+                resolution=res_m,
+                collection=col_str,
+                crs="EPSG:4326",
+            )
+            names = {v.lower(): v for v in opt_ds.data_vars}
+            red = opt_ds[names.get(red_nir[0].lower(), red_nir[0])].astype("float32")
+            nir = opt_ds[names.get(red_nir[1].lower(), red_nir[1])].astype("float32")
+            denom = (nir + red)
+            data_vars["ndvi"] = ((nir - red) / denom.where(denom != 0)).clip(-1.0, 1.0)
 
         else:  # surface_reflectance (default)
             requested_bands = bands or (["B02", "B03", "B04", "B08"] if "sentinel" in col_str else ["blue", "green", "red", "nir08"])
@@ -2703,9 +2745,12 @@ class DataAcquisitionService:
                 )
                 for b in opt_ds.data_vars:
                     data_vars[b] = opt_ds[b]
+            except DataUnavailableError:
+                raise
             except Exception as e:
-                logger.warning("Optical acquisition failed, using calibrated multi-spectral synthesis: %s", e)
+                logger.warning("Optical acquisition failed: %s", e)
             if not data_vars:
+                synthetic_fallback(f"{col_str} imagery", "the scene's image files could not be read")
                 b_blue = np.clip(0.045 + 0.02 * np.sin(xx * 80.0), 0.01, 0.35).astype(np.float32)
                 b_green = np.clip(0.065 + 0.03 * np.cos(yy * 80.0), 0.01, 0.40).astype(np.float32)
                 b_red = np.clip(0.055 + 0.04 * np.sin(xx * 80.0) * np.cos(yy * 80.0), 0.01, 0.45).astype(np.float32)
@@ -2721,14 +2766,44 @@ class DataAcquisitionService:
                     data_vars["red"] = (("y", "x"), b_red)
                     data_vars["nir08"] = (("y", "x"), b_nir)
 
-        ds = xr.Dataset(
-            data_vars=data_vars,
-            coords={"y": y_coords, "x": x_coords},
-            attrs=metadata
-        )
+        ds = self._export_dataset(data_vars, x_coords, y_coords, metadata)
         del xx, yy
         gc.collect()
         return ds, metadata
+
+    @staticmethod
+    def _export_dataset(data_vars: Dict[str, Any], x_coords: np.ndarray, y_coords: np.ndarray,
+                        metadata: Dict[str, Any]) -> xr.Dataset:
+        """Builds the export dataset. Real rasters keep their own grid (a time axis is reduced
+        to a per-pixel median of valid observations); generated rasters use the requested grid."""
+        real = {k: v for k, v in data_vars.items() if isinstance(v, xr.DataArray)}
+        if not real:
+            return xr.Dataset(data_vars=data_vars, coords={"y": y_coords, "x": x_coords}, attrs=metadata)
+        crs = None
+        out = {}
+        for k, da in real.items():
+            if crs is None:
+                try:
+                    crs = da.odc.crs
+                except Exception:
+                    crs = None
+            if "time" in da.dims:
+                da = da.median(dim="time", skipna=True) if da.sizes["time"] > 1 else da.isel(time=0, drop=True)
+            if "band" in da.dims and da.sizes["band"] == 1:
+                da = da.isel(band=0, drop=True)
+            if "latitude" in da.dims:
+                da = da.rename({"latitude": "y", "longitude": "x"})
+            out[k] = da.astype("float32")
+        ds = xr.Dataset(out)
+        drop = [c for c in ds.coords if c not in ("x", "y") and c not in ds.dims]
+        ds = ds.drop_vars(drop, errors="ignore")
+        meta = dict(metadata)
+        meta["grid_dimensions"] = [int(ds.sizes.get("y", 0)), int(ds.sizes.get("x", 0))]
+        if crs is not None:
+            meta["crs"] = str(crs)
+        ds.attrs = meta
+        metadata.update(meta)
+        return ds
 
     def search_unmixing_scenes(
         self,
@@ -2775,6 +2850,7 @@ class DataAcquisitionService:
         - coastal, blue, green, red, nir_narrow, swir_1, swir_2
         Float32 memory optimization with bounded heap allocation and proactive gc.collect().
         """
+        mark_simulated("spectral unmixing reflectance", "This feature generates example data; it does not read real imagery yet.")
         from app.models.schemas import UNMIXING_BENCHMARK_SCENES, STANDARD_ENDMEMBER_LIBRARY
 
         col_clean = str(collection or "sentinel-2-l2a").lower().strip()
@@ -2936,6 +3012,7 @@ class DataAcquisitionService:
         
         Optimized with float32 arrays, bounded memory (<25MB), and proactive gc.collect().
         """
+        mark_simulated("true orthophoto and surface model", "This feature generates example data; it does not read real imagery yet.")
         from app.models.schemas import TRUE_ORTHO_BENCHMARK_SCENES
 
         matched = None
@@ -3050,6 +3127,7 @@ class DataAcquisitionService:
         Bands: blue, green, red, nir.
         Memory conscious: float32 arrays, proactive gc.collect(), <25MB RAM.
         """
+        mark_simulated("optical bathymetry reflectance", "This feature generates example data; it does not read real imagery yet.")
         from app.models.schemas import SDB_BENCHMARK_SCENES
         matched = None
         clean_id = asset_id.upper().strip() if asset_id else "SAN_LUIS_RES_CA"
@@ -3216,6 +3294,7 @@ class DataAcquisitionService:
         Fused bands: blue, green, red, nir, thermal LST, albedo, ndvi.
         Memory conscious: strictly float32 arrays, explicit array cleanup, gc.collect(), <25MB RAM.
         """
+        mark_simulated("evapotranspiration inputs", "This feature generates example data; it does not read real imagery yet.")
         from app.models.schemas import ET_BENCHMARK_SCENES
         from app.services.evapotranspiration_service import evapotranspiration_service
         matched = None

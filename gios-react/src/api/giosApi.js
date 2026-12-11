@@ -4602,7 +4602,16 @@ giosApi.interceptors.request.use((config) => {
 
 // An expired session must send the user to login, not fall through to mock data.
 giosApi.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    // The server labels responses that contain generated (simulated) data.
+    const kind = response.headers?.['x-tiepoint-data'];
+    if (kind && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('tiepoint:data-notice', {
+        detail: { kind, text: response.headers['x-tiepoint-data-notice'] || 'This result was generated, not measured.', url: response.config?.url },
+      }));
+    }
+    return response;
+  },
   (error) => {
     const url = error.config?.url || '';
     if (error.response?.status === 401 && !url.includes('/auth/token')) {

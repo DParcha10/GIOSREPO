@@ -13,6 +13,7 @@ import AIAgent from './pages/AIAgent';
 import Settings from './pages/Settings';
 import Landing from './pages/Landing';
 import Layout from './components/Layout';
+import DataNoticeBanner from './components/DataNoticeBanner';
 
 const ProtectedRoute = ({ children }) => {
   const { isAuthenticated } = useAuthStore();
@@ -25,6 +26,7 @@ const ProtectedRoute = ({ children }) => {
 function App() {
   return (
     <Router basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
+      <DataNoticeBanner />
       <Routes>
         <Route path="/login" element={SHOWCASE ? <Navigate to="/map" replace /> : <Login />} />
         

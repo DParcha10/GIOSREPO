@@ -35,6 +35,11 @@ class Settings(BaseSettings):
 
     # Drone photogrammetry: a NodeODM node (https://github.com/OpenDroneMap/NodeODM).
     # Leave nodeodm_url empty to turn processing off; requests then fail with 503.
+    # When real imagery can't be read, answer with HTTP 503 instead of generated pixels.
+    # Set GIOS_ALLOW_SYNTHETIC_DATA=true for demos or offline work; such responses are
+    # then labelled with the X-Tiepoint-Data headers (see app/core/provenance.py).
+    allow_synthetic_data: bool = False
+
     nodeodm_url: str = ""
     nodeodm_token: str = ""
     nodeodm_timeout_seconds: float = 60.0
